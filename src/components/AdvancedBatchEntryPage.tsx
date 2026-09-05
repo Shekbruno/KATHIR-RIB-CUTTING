@@ -1,0 +1,2023 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { 
+  X, Plus, Trash2, Calendar, Layers, Save, Sliders, Play, CornerDownLeft, 
+  AlertCircle, Sparkles, Scissors, History, Camera, Upload, Loader2, 
+  AlertTriangle, CheckSquare, Square, RefreshCw, FileText, ChevronLeft, 
+  ChevronRight, Clock, ArrowRight, ArrowLeft, Check, Lock, Unlock, DollarSign 
+} from 'lucide-react';
+import { Customer, FabricRates, BatchItem, Transaction } from '../types';
+import { DEFAULT_INCH_MEASUREMENTS, DEFAULT_CM_MEASUREMENTS } from '../data';
+import RateSuggestionsModal from './RateSuggestionsModal';
+import { calculateMeasurementRate } from '../lib/pricingRules';
+
+const getFormattedLocalDateTime = (date: Date = new Date()) => {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  return `${year}-${month}-${day}T${hours}:${minutes}`;
+};
+
+const formatDateLabel = (dateStr: string) => {
+  if (!dateStr) return 'Select Date';
+  const d = new Date(dateStr);
+  if (isNaN(d.getTime())) return dateStr;
+  return d.toLocaleDateString('en-US', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric'
+  });
+};
+
+interface AdvancedBatchEntryPageProps {
+  isOpen: boolean;
+  onClose: () => void;
+  customers: Customer[];
+  selectedCustomerId?: string;
+  rates: FabricRates;
+  transactions: Transaction[];
+  onSaveBatch: (
+    customerId: string,
+    fabricType: string,
+    specification: string,
+    tag: 'Regular' | 'Urgent',
+    date: string,
+    items: BatchItem[],
+    note: string
+  ) => void;
+  inchMeasurements?: string[];
+  cmMeasurements?: string[];
+  removedSpecs?: {[customerId: string]: string[]};
+  onRemoveSpec?: (customerId: string, spec: string) => void;
+}
+
+export default function AdvancedBatchEntryPage({
+  isOpen,
+  onClose,
+  customers,
+  selectedCustomerId,
+  rates,
+  transactions,
+  onSaveBatch,
+  inchMeasurements = DEFAULT_INCH_MEASUREMENTS,
+  cmMeasurements = DEFAULT_CM_MEASUREMENTS,
+  removedSpecs = {},
+  onRemoveSpec
+}: AdvancedBatchEntryPageProps) {
+  const actualInchMeasurements = inchMeasurements.length > 0 ? inchMeasurements : DEFAULT_INCH_MEASUREMENTS;
+  const actualCmMeasurements = cmMeasurements.length > 0 ? cmMeasurements : DEFAULT_CM_MEASUREMENTS;
+
+  // Config states
+  const [customerId, setCustomerId] = useState('');
+  const [fabricType, setFabricType] = useState('Rib 2x2');
+  const [commonRate, setCommonRate] = useState('12');
+  const [specification, setSpecification] = useState('');
+  const [tag, setTag] = useState<'Regular' | 'Urgent'>('Regular');
+  const [customDate, setCustomDate] = useState('');
+  const [note, setNote] = useState('');
+
+  // Step-by-Step Guided State (1: Calendar/Date, 2: Weight, 3: Measurement, 4: Rate)
+  const [currentStep, setCurrentStep] = useState<1 | 2 | 3 | 4>(1);
+  const [weightError, setWeightError] = useState('');
+  const [rateError, setRateError] = useState('');
+  const [lastAddedToast, setLastAddedToast] = useState<{ weight: number; measurement: string; rate: number; count: number } | null>(null);
+
+  // Calendar View Date state (for the non-scrollable calendar grid)
+  const [calViewDate, setCalViewDate] = useState<Date>(new Date());
+
+  // Active items state
+  const [batchItems, setBatchItems] = useState<BatchItem[]>([]);
+  
+  // Single roll input state
+  const [rollWeight, setRollWeight] = useState('');
+  const [rollMeasurement, setRollMeasurement] = useState('24 inch');
+  const [rollRate, setRollRate] = useState('');
+
+  // Matrix and suggestion states
+  const [matrixTab, setMatrixTab] = useState<'inch' | 'cm'>('inch');
+  const [historySuggestions, setHistorySuggestions] = useState<string[]>([]);
+
+  // Input references for auto-focusing across steps
+  const weightInputRef = useRef<HTMLInputElement>(null);
+  const measurementInputRef = useRef<HTMLInputElement>(null);
+  const rateInputRef = useRef<HTMLInputElement>(null);
+  
+  // Long press refs for suggestion removal
+  const longPressTimerRef = useRef<any>(null);
+  const longPressTriggeredRef = useRef(false);
+
+  // OCR states
+  const [entryMode, setEntryMode] = useState<'manual' | 'ocr'>('manual');
+  const [isRateSuggestionsModalOpen, setIsRateSuggestionsModalOpen] = useState(false);
+
+  const clientRateSuggestions = React.useMemo(() => {
+    if (!customerId || !transactions) return [];
+    const custTxs = transactions.filter(t => t.customerId === customerId && t.type === 'cutting' && t.rate && t.rate > 0);
+    const rateMap = new Map<string, { rate: number; fabricType: string; count: number; lastDate: string }>();
+    
+    custTxs.forEach(t => {
+      const r = t.rate!;
+      const fab = t.fabricType || 'Custom';
+      const key = `${fab}_${r}`;
+      const existing = rateMap.get(key);
+      if (!existing) {
+        rateMap.set(key, { rate: r, fabricType: fab, count: 1, lastDate: t.createdAt });
+      } else {
+        existing.count += 1;
+        if (new Date(t.createdAt).getTime() > new Date(existing.lastDate).getTime()) {
+          existing.lastDate = t.createdAt;
+          existing.fabricType = fab;
+        }
+      }
+    });
+
+    return Array.from(rateMap.values())
+      .sort((a, b) => new Date(b.lastDate).getTime() - new Date(a.lastDate).getTime())
+      .slice(0, 6);
+  }, [customerId, transactions]);
+
+  const [ocrImage, setOcrImage] = useState<string | null>(null);
+  const [isOcrLoading, setIsOcrLoading] = useState(false);
+  const [ocrError, setOcrError] = useState<string | null>(null);
+  const [ocrResult, setOcrResult] = useState<any | null>(null);
+  const [tempOcrRolls, setTempOcrRolls] = useState<{ weight: string; measurement: string; rate: string; checked: boolean }[]>([]);
+
+  const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      setOcrImage(reader.result as string);
+      setOcrError(null);
+    };
+    reader.onerror = () => {
+      setOcrError("Failed to read image file.");
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleRunOcr = async () => {
+    if (!ocrImage) return;
+    setIsOcrLoading(true);
+    setOcrError(null);
+    setOcrResult(null);
+
+    try {
+      const response = await fetch('/api/extract-handwritten', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ image: ocrImage })
+      });
+
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData.error || `HTTP error ${response.status}`);
+      }
+
+      const data = await response.json();
+      setOcrResult(data);
+
+      if (data.rolls && Array.isArray(data.rolls)) {
+        setTempOcrRolls(
+          data.rolls.map((r: any) => ({
+            weight: String(r.weight || ''),
+            measurement: String(r.measurement || '24 inch'),
+            rate: String(r.rate || ''),
+            checked: true
+          }))
+        );
+
+        if (data.clientName) {
+          const match = customers.find(c => 
+            c.name.toLowerCase().includes(data.clientName.toLowerCase()) ||
+            data.clientName.toLowerCase().includes(c.name.toLowerCase())
+          );
+          if (match) {
+            setCustomerId(match.id);
+          }
+        }
+
+        if (data.fabricType) {
+          const matchedFabric = Object.keys(rates).find(f => 
+            f.toLowerCase().includes(data.fabricType.toLowerCase()) ||
+            data.fabricType.toLowerCase().includes(f.toLowerCase())
+          );
+          if (matchedFabric) {
+            setFabricType(matchedFabric);
+          }
+        }
+        
+        if (data.note) {
+          setNote(prev => prev ? `${prev}\n${data.note}` : data.note);
+        }
+      } else {
+        throw new Error("No rolls found or extracted from image.");
+      }
+    } catch (err: any) {
+      console.error(err);
+      setOcrError(err.message || "An unexpected error occurred during OCR scanning.");
+    } finally {
+      setIsOcrLoading(false);
+    }
+  };
+
+  const handleAppendOcrRolls = () => {
+    const activeRateVal = rates[fabricType as keyof FabricRates] || 0;
+    const rollsToAdd: BatchItem[] = tempOcrRolls
+      .filter(r => r.checked && r.weight && !isNaN(parseFloat(r.weight)))
+      .map((r, i) => ({
+        id: `bi_adv_ocr_${Date.now()}_${i}_${Math.random().toString(36).substr(2, 9)}`,
+        weight: parseFloat(r.weight),
+        measurement: r.measurement,
+        rate: r.rate ? parseFloat(r.rate) : activeRateVal
+      }));
+
+    if (rollsToAdd.length === 0) {
+      alert("No valid, checked rolls to add.");
+      return;
+    }
+
+    setBatchItems([...batchItems, ...rollsToAdd]);
+    setOcrImage(null);
+    setOcrResult(null);
+    setTempOcrRolls([]);
+    setEntryMode('manual');
+  };
+
+  const prevIsOpenRef = useRef(false);
+  const prevCustomerIdRef = useRef<string | null>(null);
+
+  // Initialize values ONLY when modal transitions from closed to open
+  useEffect(() => {
+    if (isOpen && !prevIsOpenRef.current) {
+      const initialCustId = selectedCustomerId || (customers.length > 0 ? customers[0].id : '');
+      setCustomerId(initialCustId);
+      prevCustomerIdRef.current = initialCustId;
+
+      const initialFabric = 'Rib 2x2';
+      setFabricType(initialFabric);
+      const stdRate = rates[initialFabric as keyof FabricRates] ?? 12;
+      setCommonRate(stdRate.toString());
+
+      const now = new Date();
+      setCustomDate(getFormattedLocalDateTime(now));
+      setCalViewDate(new Date(now.getFullYear(), now.getMonth(), 1));
+      setBatchItems([]);
+      setRollWeight('');
+      setRollRate('');
+      setNote('');
+      setSpecification('');
+      setTag('Regular');
+      setRollMeasurement('24 inch');
+      setWeightError('');
+      setLastAddedToast(null);
+      setCurrentStep(1);
+    }
+    prevIsOpenRef.current = isOpen;
+  }, [isOpen, selectedCustomerId, customers, rates]);
+
+  // Extract previous measurement suggestions for this specific customer
+  useEffect(() => {
+    if (customerId && transactions) {
+      const freqMap: { [key: string]: number } = {};
+      
+      const custTxs = transactions.filter(t => t.customerId === customerId && t.type === 'cutting');
+      
+      custTxs.forEach(t => {
+        if (t.specification) {
+          const spec = t.specification.trim();
+          if (spec) {
+            freqMap[spec] = (freqMap[spec] || 0) + 1;
+          }
+        }
+        if (t.batchItems && t.batchItems.length > 0) {
+          t.batchItems.forEach(item => {
+            if (item.measurement) {
+              const mStr = item.measurement.trim();
+              if (mStr) {
+                freqMap[mStr] = (freqMap[mStr] || 0) + 1;
+              }
+            }
+          });
+        }
+      });
+
+      const customerRemoved = removedSpecs && removedSpecs[customerId] ? removedSpecs[customerId] : [];
+
+      const sorted = Object.keys(freqMap)
+        .filter(m => !customerRemoved.some(removed => removed.toLowerCase() === m.toLowerCase()))
+        .sort((a, b) => freqMap[b] - freqMap[a])
+        .slice(0, 12);
+
+      setHistorySuggestions(sorted);
+      
+      if (prevCustomerIdRef.current !== customerId) {
+        prevCustomerIdRef.current = customerId;
+        if (sorted.length > 0) {
+          setRollMeasurement(sorted[0]);
+        }
+      }
+    } else {
+      setHistorySuggestions([]);
+    }
+  }, [customerId, transactions, removedSpecs]);
+
+  // Calendar calculations (Non-scrollable, selectable visual month calendar)
+  const calYear = calViewDate.getFullYear();
+  const calMonth = calViewDate.getMonth();
+  const monthNames = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December'
+  ];
+  const dayHeaders = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
+  const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
+  const startDayOfWeek = new Date(calYear, calMonth, 1).getDay();
+
+  const calendarDays: (number | null)[] = [];
+  for (let i = 0; i < startDayOfWeek; i++) {
+    calendarDays.push(null);
+  }
+  for (let d = 1; d <= daysInMonth; d++) {
+    calendarDays.push(d);
+  }
+
+  const isSelectedCalDay = (dayNum: number) => {
+    if (!customDate) return false;
+    const d = new Date(customDate);
+    if (isNaN(d.getTime())) return false;
+    return d.getFullYear() === calYear && d.getMonth() === calMonth && d.getDate() === dayNum;
+  };
+
+  const isTodayCalDay = (dayNum: number) => {
+    const today = new Date();
+    return today.getFullYear() === calYear && today.getMonth() === calMonth && today.getDate() === dayNum;
+  };
+
+  // Step 1 Date Selection -> Auto moves to Step 2
+  const handleSelectCalendarDay = (dayNum: number) => {
+    let hours = '12';
+    let minutes = '00';
+    if (customDate) {
+      const d = new Date(customDate);
+      if (!isNaN(d.getTime())) {
+        hours = String(d.getHours()).padStart(2, '0');
+        minutes = String(d.getMinutes()).padStart(2, '0');
+      }
+    } else {
+      const now = new Date();
+      hours = String(now.getHours()).padStart(2, '0');
+      minutes = String(now.getMinutes()).padStart(2, '0');
+    }
+
+    const yStr = String(calYear);
+    const mStr = String(calMonth + 1).padStart(2, '0');
+    const dStr = String(dayNum).padStart(2, '0');
+    const newDateStr = `${yStr}-${mStr}-${dStr}T${hours}:${minutes}`;
+    setCustomDate(newDateStr);
+
+    // Smoothly advance to Step 2 (Weight) and focus weight input
+    setCurrentStep(2);
+    setTimeout(() => {
+      weightInputRef.current?.focus();
+    }, 80);
+  };
+
+  const handleQuickDateShortcut = (daysAgo: number) => {
+    const target = new Date();
+    target.setDate(target.getDate() - daysAgo);
+    setCustomDate(getFormattedLocalDateTime(target));
+    setCalViewDate(new Date(target.getFullYear(), target.getMonth(), 1));
+    
+    // Auto-advance to Step 2 (Weight)
+    setCurrentStep(2);
+    setTimeout(() => {
+      weightInputRef.current?.focus();
+    }, 80);
+  };
+
+  // Step 2 Weight Submission -> Validates and moves to Step 3
+  const handleWeightSubmit = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const w = parseFloat(rollWeight);
+    if (isNaN(w) || w <= 0) {
+      setWeightError('Please enter a valid weight in kg (> 0)');
+      weightInputRef.current?.focus();
+      return;
+    }
+    setWeightError('');
+    setCurrentStep(3);
+    setTimeout(() => {
+      measurementInputRef.current?.focus();
+    }, 80);
+  };
+
+  // Step 3 Measurement Submission -> Validates and moves to Step 4 (Rate Entering Command)
+  const handleMeasurementSubmit = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const w = parseFloat(rollWeight);
+    if (isNaN(w) || w <= 0) {
+      // Return to step 2 if weight is missing
+      setCurrentStep(2);
+      setTimeout(() => weightInputRef.current?.focus(), 80);
+      return;
+    }
+
+    if (!rollMeasurement?.trim()) {
+      setRollMeasurement('24 inch');
+    }
+
+    setWeightError('');
+    setRateError('');
+    setCurrentStep(4);
+    setTimeout(() => {
+      rateInputRef.current?.focus();
+      rateInputRef.current?.select();
+    }, 80);
+  };
+
+  // Step 4 Rate Submission -> Adds roll to batch and cycles back to Step 1 (Calendar) for next random date!
+  const handleRateSubmit = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const w = parseFloat(rollWeight);
+    if (isNaN(w) || w <= 0) {
+      setCurrentStep(2);
+      setTimeout(() => weightInputRef.current?.focus(), 80);
+      return;
+    }
+
+    const enteredRateNum = parseFloat(rollRate !== '' ? rollRate : commonRate);
+    const finalRate = (!isNaN(enteredRateNum) && enteredRateNum > 0) ? enteredRateNum : activeDefaultRate;
+    const finalMeas = rollMeasurement?.trim() || '24 inch';
+
+    const newItem: BatchItem = {
+      id: `bi_adv_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+      weight: w,
+      measurement: finalMeas,
+      rate: finalRate
+    };
+
+    setBatchItems(prev => [...prev, newItem]);
+    setLastAddedToast({
+      weight: w,
+      measurement: finalMeas,
+      rate: finalRate,
+      count: batchItems.length + 1
+    });
+
+    // Reset roll weight & rate for the next roll
+    setRollWeight('');
+    setRollRate('');
+    setWeightError('');
+    setRateError('');
+
+    // Smoothly cycle back to Step 1 (Calendar/Date) so the 2nd/next set can start from calendar!
+    setCurrentStep(1);
+  };
+
+  // Fabric change handler that keeps commonRate synced with standard rates
+  const handleFabricTypeChange = (newFabric: string) => {
+    setFabricType(newFabric);
+    const stdRate = rates[newFabric as keyof FabricRates];
+    if (stdRate !== undefined) {
+      setCommonRate(stdRate.toString());
+    }
+  };
+
+  // Active default rate calculation (Uses commonRate as the primary source)
+  const activeDefaultRate = React.useMemo(() => {
+    if (commonRate && !isNaN(parseFloat(commonRate)) && parseFloat(commonRate) > 0) {
+      return parseFloat(commonRate);
+    }
+    const measPricing = calculateMeasurementRate(rollMeasurement || specification, fabricType);
+    if (measPricing && measPricing.rate > 0) {
+      return measPricing.rate;
+    }
+    return rates[fabricType as keyof FabricRates] || 12;
+  }, [commonRate, rollMeasurement, specification, fabricType, rates]);
+
+  const handleDeleteRoll = (id: string) => {
+    setBatchItems(batchItems.filter(item => item.id !== id));
+  };
+
+  const handleClearBatch = () => {
+    if (window.confirm("Are you sure you want to clear all rolls from this batch?")) {
+      setBatchItems([]);
+      setLastAddedToast(null);
+    }
+  };
+
+  const handleSave = () => {
+    if (!customerId) {
+      alert("Please select a customer.");
+      return;
+    }
+    if (batchItems.length === 0) {
+      alert("Please add at least one roll to save.");
+      return;
+    }
+
+    const finalDateISO = new Date(customDate).toISOString();
+
+    onSaveBatch(
+      customerId,
+      fabricType,
+      specification,
+      tag,
+      finalDateISO,
+      batchItems,
+      note
+    );
+
+    setBatchItems([]);
+    setRollWeight('');
+    setRollRate('');
+    setCurrentStep(1);
+    onClose();
+  };
+
+  if (!isOpen) return null;
+
+  // Computations
+  const totalWeight = batchItems.reduce((sum, item) => sum + item.weight, 0);
+  const totalCost = batchItems.reduce((sum, item) => sum + (item.weight * (item.rate ?? activeDefaultRate)), 0);
+
+  // Save Lock / Unlock logic
+  const isSaveUnlocked = Boolean(customerId && batchItems.length > 0);
+
+  return (
+    <div className="fixed inset-0 bg-slate-900/90 backdrop-blur-md z-[250] flex flex-col h-screen overflow-hidden">
+      
+      {/* Top Header */}
+      <div className="bg-slate-900 border-b border-slate-800 px-6 py-4 flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-3">
+          <div className="p-2.5 bg-indigo-600 rounded-2xl text-white shadow-lg shadow-indigo-600/30">
+            <Layers size={22} />
+          </div>
+          <div>
+            <h2 className="text-lg font-black text-white tracking-tight flex items-center gap-2">
+              <span>Advanced Data Entry Workspace</span>
+              <span className="text-[10px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-2.5 py-0.5 rounded-full font-black uppercase tracking-wider">
+                Step-by-Step Rapid Mode
+              </span>
+            </h2>
+            <p className="text-xs text-slate-400">
+              Guided flow: <strong>1. Select Date</strong> ➔ <strong>2. Enter Weight</strong> ➔ <strong>3. Choose Measurement</strong> ➔ <strong>Save</strong>
+            </p>
+          </div>
+        </div>
+        
+        <button
+          onClick={onClose}
+          className="p-2.5 bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white rounded-xl transition-colors cursor-pointer"
+          title="Exit Batch Entry"
+        >
+          <X size={18} />
+        </button>
+      </div>
+
+      {/* Main Content Layout */}
+      <div className="flex-1 flex flex-col lg:flex-row overflow-hidden bg-slate-950">
+        
+        {/* Left Side: Step-by-Step Rapid Workspace Controls */}
+        <div className="w-full lg:w-[58%] p-6 overflow-y-auto border-r border-slate-800/50 flex flex-col gap-5 scrollbar-thin">
+          
+          {/* Navigation Tabs (Manual Guided Mode vs OCR Scanner) */}
+          <div className="flex bg-slate-900/80 p-1 rounded-2xl border border-slate-800 shrink-0 shadow-sm">
+            <button
+              type="button"
+              onClick={() => setEntryMode('manual')}
+              className={`flex-1 py-2.5 text-xs font-black uppercase tracking-wider rounded-xl transition-all cursor-pointer flex items-center justify-center gap-2 ${
+                entryMode === 'manual'
+                  ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Sliders size={14} />
+              <span>Guided Rapid Entry (Step 1 ➔ 2 ➔ 3)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setEntryMode('ocr')}
+              className={`flex-1 py-2.5 text-xs font-black uppercase tracking-wider rounded-xl transition-all cursor-pointer flex items-center justify-center gap-2 ${
+                entryMode === 'ocr'
+                  ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Camera size={14} />
+              <span>AI Handwritten Photo Scanner</span>
+            </button>
+          </div>
+
+          {/* Client & Batch Settings Bar */}
+          <div className="bg-slate-900/80 border border-slate-800 p-4 rounded-3xl space-y-3.5 shadow-md">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+              
+              {/* Customer Select */}
+              <div>
+                <label className="text-[10px] font-black uppercase tracking-wider text-indigo-400 block mb-1">
+                  Customer / Client *
+                </label>
+                <select
+                  value={customerId}
+                  onChange={(e) => setCustomerId(e.target.value)}
+                  className="w-full px-3 py-2.5 bg-slate-800 border border-slate-700/70 rounded-xl text-xs font-bold outline-none text-slate-100 focus:border-indigo-500 shadow-sm"
+                >
+                  <option value="">-- Select Customer / Client --</option>
+                  {customers.map(c => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} (Bal: ₹{c.balance.toLocaleString()})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Fabric Type & Quick Switches */}
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
+                    Fabric Category
+                  </label>
+                  <div className="flex items-center gap-1 bg-slate-800 p-0.5 rounded-lg border border-slate-700/50">
+                    <button
+                      type="button"
+                      onClick={() => handleFabricTypeChange('Fine Fabric')}
+                      className={`px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider transition-all flex items-center gap-1 cursor-pointer ${
+                        !fabricType.toLowerCase().includes('poly')
+                          ? 'bg-indigo-600 text-white shadow'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <Scissors size={10} />
+                      <span>Fine</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleFabricTypeChange('Polyester')}
+                      className={`px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider transition-all flex items-center gap-1 cursor-pointer ${
+                        fabricType.toLowerCase().includes('poly')
+                          ? 'bg-purple-600 text-white shadow'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <Sparkles size={10} />
+                      <span>Poly</span>
+                    </button>
+                  </div>
+                </div>
+
+                <select
+                  value={fabricType}
+                  onChange={(e) => handleFabricTypeChange(e.target.value)}
+                  className="w-full px-3 py-2.5 bg-slate-800 border border-slate-700/70 rounded-xl text-xs font-bold outline-none text-slate-100 focus:border-indigo-500 shadow-sm"
+                >
+                  {Object.keys(rates).map(r => (
+                    <option key={r} value={r}>{r}</option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Common Batch Rate (₹ / kg) */}
+              <div className="bg-slate-950/70 p-2.5 rounded-2xl border border-emerald-500/30 flex flex-col justify-between">
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[10px] font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1">
+                    <DollarSign size={12} className="text-emerald-400" />
+                    <span>Common Rate *</span>
+                  </label>
+                  {customerId && (
+                    <button
+                      type="button"
+                      onClick={() => setIsRateSuggestionsModalOpen(true)}
+                      className="text-[9px] font-black text-indigo-400 hover:text-indigo-300 flex items-center gap-0.5 cursor-pointer underline"
+                    >
+                      <History size={10} />
+                      <span>Past Rates</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <div className="relative flex-1">
+                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-emerald-400 font-black font-mono text-xs">
+                      ₹
+                    </span>
+                    <input
+                      type="number"
+                      step="any"
+                      placeholder="12.00"
+                      value={commonRate}
+                      onChange={(e) => setCommonRate(e.target.value)}
+                      className="w-full pl-6 pr-9 py-1.5 bg-slate-800 border border-slate-700 focus:border-emerald-400 rounded-xl text-xs font-black font-mono text-white outline-none shadow-sm"
+                    />
+                    <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[9px] font-bold text-slate-400 uppercase">
+                      /kg
+                    </span>
+                  </div>
+
+                  {batchItems.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const num = parseFloat(commonRate);
+                        if (!isNaN(num) && num > 0) {
+                          setBatchItems(prev => prev.map(item => ({ ...item, rate: num })));
+                        }
+                      }}
+                      title="Sync this rate to all rolls currently added in the batch"
+                      className="px-2 py-1.5 bg-emerald-600/20 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-500/30 rounded-xl text-[9px] font-black uppercase tracking-wider transition-colors cursor-pointer shrink-0"
+                    >
+                      Sync All
+                    </button>
+                  )}
+                </div>
+
+                {/* Quick rate shortcut chips */}
+                <div className="flex items-center gap-1 mt-1.5 overflow-x-auto scrollbar-none">
+                  <span className="text-[8px] font-bold uppercase text-slate-500 shrink-0">Quick:</span>
+                  {clientRateSuggestions.slice(0, 2).map(s => (
+                    <button
+                      key={`sug_${s.rate}_${s.fabricType}`}
+                      type="button"
+                      onClick={() => {
+                        setCommonRate(s.rate.toString());
+                        if (s.fabricType && Object.keys(rates).includes(s.fabricType)) {
+                          setFabricType(s.fabricType);
+                        }
+                      }}
+                      className={`px-1.5 py-0.5 rounded text-[8px] font-mono font-bold border transition-colors cursor-pointer ${
+                        commonRate === s.rate.toString()
+                          ? 'bg-emerald-600 text-white border-transparent'
+                          : 'bg-slate-800 hover:bg-slate-750 text-slate-300 border-slate-700'
+                      }`}
+                    >
+                      ₹{s.rate}
+                    </button>
+                  ))}
+                  {rates[fabricType as keyof FabricRates] && (
+                    <button
+                      type="button"
+                      onClick={() => setCommonRate((rates[fabricType as keyof FabricRates] || 0).toString())}
+                      className="px-1.5 py-0.5 rounded text-[8px] font-mono font-bold bg-indigo-900/50 hover:bg-indigo-900 text-indigo-300 border border-indigo-700/50 cursor-pointer"
+                    >
+                      Std: ₹{rates[fabricType as keyof FabricRates]}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-800/60">
+              {/* Specification Lot */}
+              <div>
+                <label className="text-[9px] font-black uppercase tracking-wider text-slate-400 block mb-1">
+                  Lot / Order Specification (Optional)
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g. 14 inch lot target / Winter batch"
+                  value={specification}
+                  onChange={(e) => setSpecification(e.target.value)}
+                  className="w-full px-3 py-1.5 bg-slate-800 border border-slate-700/50 rounded-xl text-xs font-bold outline-none text-slate-100 placeholder:text-slate-500 focus:border-indigo-500"
+                />
+              </div>
+
+              {/* Priority Tag */}
+              <div>
+                <label className="text-[9px] font-black uppercase tracking-wider text-slate-400 block mb-1">
+                  Priority Tag
+                </label>
+                <div className="flex gap-2">
+                  {(['Regular', 'Urgent'] as const).map(t => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setTag(t)}
+                      className={`flex-1 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider border transition-all cursor-pointer ${
+                        tag === t
+                          ? t === 'Urgent'
+                            ? 'bg-rose-500/20 border-rose-500 text-rose-400 font-bold'
+                            : 'bg-indigo-600 border-transparent text-white font-bold shadow'
+                          : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {t}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* MAIN ENTRY SECTION: Step-by-Step Rapid Guided Engine */}
+          {entryMode === 'manual' ? (
+            <div className="space-y-4">
+              
+              {/* Step Navigation Bar */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-900/90 p-1.5 rounded-2xl border border-slate-800 shadow-md">
+                
+                {/* Step 1 Button */}
+                <button
+                  type="button"
+                  onClick={() => setCurrentStep(1)}
+                  className={`p-2.5 rounded-xl text-left transition-all cursor-pointer flex items-center justify-between ${
+                    currentStep === 1
+                      ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
+                      : customDate
+                        ? 'bg-slate-800/80 text-emerald-400 hover:bg-slate-800'
+                        : 'bg-slate-850 text-slate-400 hover:bg-slate-800'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="text-[9px] font-black uppercase tracking-wider opacity-80 flex items-center gap-1">
+                      <span>Step 1</span>
+                      {customDate && <Check size={11} className="text-emerald-300 stroke-[3]" />}
+                    </div>
+                    <div className="text-xs font-black truncate mt-0.5">
+                      📅 Date
+                    </div>
+                    <div className="text-[9px] font-mono truncate opacity-90">
+                      {formatDateLabel(customDate).split(',')[0]} {customDate ? new Date(customDate).getDate() : ''}
+                    </div>
+                  </div>
+                </button>
+
+                {/* Step 2 Button */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCurrentStep(2);
+                    setTimeout(() => weightInputRef.current?.focus(), 80);
+                  }}
+                  className={`p-2.5 rounded-xl text-left transition-all cursor-pointer flex items-center justify-between ${
+                    currentStep === 2
+                      ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
+                      : rollWeight && parseFloat(rollWeight) > 0
+                        ? 'bg-slate-800/80 text-emerald-400 hover:bg-slate-800'
+                        : 'bg-slate-850 text-slate-400 hover:bg-slate-800'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="text-[9px] font-black uppercase tracking-wider opacity-80 flex items-center gap-1">
+                      <span>Step 2</span>
+                      {rollWeight && parseFloat(rollWeight) > 0 && <Check size={11} className="text-emerald-300 stroke-[3]" />}
+                    </div>
+                    <div className="text-xs font-black truncate mt-0.5">
+                      ⚖️ Weight
+                    </div>
+                    <div className="text-[9px] font-mono truncate opacity-90">
+                      {rollWeight ? `${rollWeight} kg` : 'Pending'}
+                    </div>
+                  </div>
+                </button>
+
+                {/* Step 3 Button */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCurrentStep(3);
+                    setTimeout(() => measurementInputRef.current?.focus(), 80);
+                  }}
+                  className={`p-2.5 rounded-xl text-left transition-all cursor-pointer flex items-center justify-between ${
+                    currentStep === 3
+                      ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
+                      : rollMeasurement
+                        ? 'bg-slate-800/80 text-emerald-400 hover:bg-slate-800'
+                        : 'bg-slate-850 text-slate-400 hover:bg-slate-800'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="text-[9px] font-black uppercase tracking-wider opacity-80 flex items-center gap-1">
+                      <span>Step 3</span>
+                      {rollMeasurement && <Check size={11} className="text-emerald-300 stroke-[3]" />}
+                    </div>
+                    <div className="text-xs font-black truncate mt-0.5">
+                      📐 Width
+                    </div>
+                    <div className="text-[9px] font-mono truncate opacity-90">
+                      {rollMeasurement || '24 inch'}
+                    </div>
+                  </div>
+                </button>
+
+                {/* Step 4 Button */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCurrentStep(4);
+                    setTimeout(() => {
+                      rateInputRef.current?.focus();
+                      rateInputRef.current?.select();
+                    }, 80);
+                  }}
+                  className={`p-2.5 rounded-xl text-left transition-all cursor-pointer flex items-center justify-between ${
+                    currentStep === 4
+                      ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
+                      : (rollRate !== '' || commonRate)
+                        ? 'bg-slate-800/80 text-emerald-400 hover:bg-slate-800'
+                        : 'bg-slate-850 text-slate-400 hover:bg-slate-800'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="text-[9px] font-black uppercase tracking-wider opacity-80 flex items-center gap-1">
+                      <span>Step 4</span>
+                      {(rollRate !== '' || commonRate) && <Check size={11} className="text-emerald-300 stroke-[3]" />}
+                    </div>
+                    <div className="text-xs font-black truncate mt-0.5">
+                      💰 Rate
+                    </div>
+                    <div className="text-[9px] font-mono truncate opacity-90">
+                      ₹{rollRate !== '' ? rollRate : (commonRate || activeDefaultRate)}/kg
+                    </div>
+                  </div>
+                </button>
+
+              </div>
+
+              {/* Toast Badge when a roll was just added */}
+              {lastAddedToast && (
+                <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl flex items-center justify-between text-xs text-emerald-300 animate-in fade-in slide-in-from-top-1">
+                  <div className="flex items-center gap-2">
+                    <div className="p-1 bg-emerald-500 text-slate-950 rounded-full font-black">
+                      <Check size={12} className="stroke-[3]" />
+                    </div>
+                    <span>
+                      Roll #{lastAddedToast.count} added: <strong>{lastAddedToast.weight.toFixed(2)} kg</strong> @ <strong>{lastAddedToast.measurement}</strong> (₹{lastAddedToast.rate}/kg)
+                    </span>
+                  </div>
+                  <span className="text-[10px] bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded-full font-mono font-bold">
+                    Ready for Next Roll
+                  </span>
+                </div>
+              )}
+
+              {/* STEP 1 CONTAINER: Easily Selectable Non-Scrollable Calendar */}
+              {currentStep === 1 && (
+                <div className="bg-slate-900 border-2 border-indigo-500/40 p-5 rounded-3xl space-y-4 shadow-xl shadow-indigo-950/20 animate-in fade-in">
+                  
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h3 className="text-sm font-black text-white uppercase tracking-wider flex items-center gap-2">
+                        <Calendar size={16} className="text-indigo-400" />
+                        <span>Step 1: Select Date (Easily Selectable Calendar)</span>
+                      </h3>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Click any date tile directly to select and immediately advance to Weight.
+                      </p>
+                    </div>
+                    <span className="text-[10px] bg-indigo-500/20 text-indigo-300 px-2.5 py-1 rounded-full font-mono font-bold">
+                      1 of 4
+                    </span>
+                  </div>
+
+                  {/* 1-Click Quick Date Presets */}
+                  <div className="space-y-1.5">
+                    <span className="text-[9px] font-black uppercase text-slate-400 block tracking-wider">
+                      Quick 1-Click Date Shortcuts:
+                    </span>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleQuickDateShortcut(0)}
+                        className="py-2.5 px-3 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5 shadow-md shadow-indigo-600/30 cursor-pointer"
+                      >
+                        <Clock size={13} />
+                        <span>Today ({new Date().getDate()} {monthNames[new Date().getMonth()].slice(0, 3)})</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleQuickDateShortcut(1)}
+                        className="py-2.5 px-3 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <span>Yesterday</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleQuickDateShortcut(2)}
+                        className="py-2.5 px-3 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <span>2 Days Ago</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleQuickDateShortcut(3)}
+                        className="py-2.5 px-3 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <span>3 Days Ago</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* NON-SCROLLABLE MONTH CALENDAR GRID */}
+                  <div className="bg-slate-950/80 p-4 rounded-2xl border border-slate-800 space-y-3">
+                    
+                    {/* Month Navigator Header */}
+                    <div className="flex items-center justify-between pb-2 border-b border-slate-850">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-black text-white">
+                          {monthNames[calMonth]} {calYear}
+                        </span>
+                        <span className="text-[10px] text-indigo-400 font-bold bg-indigo-500/10 px-2 py-0.5 rounded-md">
+                          Click any day
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setCalViewDate(new Date(calYear, calMonth - 1, 1))}
+                          className="p-1.5 bg-slate-850 hover:bg-slate-750 text-slate-300 rounded-lg transition-colors cursor-pointer"
+                          title="Previous Month"
+                        >
+                          <ChevronLeft size={16} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const now = new Date();
+                            setCalViewDate(new Date(now.getFullYear(), now.getMonth(), 1));
+                          }}
+                          className="px-2 py-1 bg-slate-850 hover:bg-slate-750 text-[10px] font-black uppercase text-slate-400 hover:text-white rounded-lg transition-colors cursor-pointer"
+                        >
+                          Current
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCalViewDate(new Date(calYear, calMonth + 1, 1))}
+                          className="p-1.5 bg-slate-850 hover:bg-slate-750 text-slate-300 rounded-lg transition-colors cursor-pointer"
+                          title="Next Month"
+                        >
+                          <ChevronRight size={16} />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Weekday headers */}
+                    <div className="grid grid-cols-7 gap-1 text-center">
+                      {dayHeaders.map(day => (
+                        <div key={day} className="text-[10px] font-black uppercase tracking-wider text-slate-500 py-1">
+                          {day}
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Interactive Days Matrix */}
+                    <div className="grid grid-cols-7 gap-1.5">
+                      {calendarDays.map((dayNum, idx) => {
+                        if (dayNum === null) {
+                          return <div key={`empty_${idx}`} className="h-10" />;
+                        }
+
+                        const isSelected = isSelectedCalDay(dayNum);
+                        const isToday = isTodayCalDay(dayNum);
+
+                        return (
+                          <button
+                            key={`day_${dayNum}`}
+                            type="button"
+                            onClick={() => handleSelectCalendarDay(dayNum)}
+                            className={`h-10 rounded-xl text-xs font-bold flex flex-col items-center justify-center transition-all cursor-pointer relative ${
+                              isSelected
+                                ? 'bg-indigo-600 text-white font-black shadow-lg shadow-indigo-600/40 ring-2 ring-indigo-400 scale-[1.03]'
+                                : isToday
+                                  ? 'bg-slate-850 text-indigo-300 border border-indigo-500/50 hover:bg-slate-800'
+                                  : 'bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-800/80 hover:border-slate-700'
+                            }`}
+                          >
+                            <span>{dayNum}</span>
+                            {isToday && (
+                              <span className={`w-1 h-1 rounded-full ${isSelected ? 'bg-white' : 'bg-indigo-400'}`} />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                  </div>
+
+                  {/* Step 1 Footer & Next Button */}
+                  <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2 border-t border-slate-800/60">
+                    <div className="text-xs text-slate-300">
+                      Selected Date: <strong className="text-white font-mono">{formatDateLabel(customDate)}</strong>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCurrentStep(2);
+                        setTimeout(() => weightInputRef.current?.focus(), 80);
+                      }}
+                      className="w-full sm:w-auto px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/30 cursor-pointer"
+                    >
+                      <span>Next: Enter Weight (Press Enter)</span>
+                      <ArrowRight size={14} />
+                    </button>
+                  </div>
+
+                </div>
+              )}
+
+              {/* STEP 2 CONTAINER: Giant Weight Entry Bar */}
+              {currentStep === 2 && (
+                <div className="bg-slate-900 border-2 border-indigo-500/40 p-5 rounded-3xl space-y-4 shadow-xl shadow-indigo-950/20 animate-in fade-in">
+                  
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h3 className="text-sm font-black text-white uppercase tracking-wider flex items-center gap-2">
+                        <Play size={14} className="text-indigo-400 fill-indigo-400" />
+                        <span>Step 2: Enter Roll Weight</span>
+                      </h3>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Type weight and press <strong>Enter</strong> to automatically move to Measurement.
+                      </p>
+                    </div>
+                    <span className="text-[10px] bg-indigo-500/20 text-indigo-300 px-2.5 py-1 rounded-full font-mono font-bold">
+                      2 of 4
+                    </span>
+                  </div>
+
+                  <form onSubmit={handleWeightSubmit} className="space-y-4">
+                    
+                    {/* Giant Numeric Input */}
+                    <div className="relative">
+                      <input
+                        ref={weightInputRef}
+                        type="number"
+                        step="any"
+                        placeholder="0.00"
+                        value={rollWeight}
+                        onChange={(e) => {
+                          setRollWeight(e.target.value);
+                          if (weightError) setWeightError('');
+                        }}
+                        className={`w-full bg-slate-950 text-white font-mono font-black text-5xl py-6 px-6 rounded-2xl border-2 outline-none text-center shadow-inner tracking-tight placeholder:text-slate-800 transition-all ${
+                          weightError ? 'border-rose-500 ring-2 ring-rose-500/20' : 'border-indigo-500/60 focus:border-indigo-400'
+                        }`}
+                      />
+                      <span className="absolute right-6 top-1/2 -translate-y-1/2 font-mono font-black text-slate-600 text-lg uppercase">
+                        KG
+                      </span>
+                    </div>
+
+                    {weightError && (
+                      <div className="p-2.5 bg-rose-500/10 border border-rose-500/20 text-rose-400 rounded-xl text-xs flex items-center gap-2">
+                        <AlertCircle size={14} className="shrink-0" />
+                        <span>{weightError}</span>
+                      </div>
+                    )}
+
+                    {/* Quick Preset Weight Chips */}
+                    <div className="space-y-1.5">
+                      <span className="text-[9px] font-black uppercase text-slate-400 block tracking-wider">
+                        Quick 1-Tap Weight Presets:
+                      </span>
+                      <div className="flex flex-wrap gap-2">
+                        {['5', '10', '12.5', '15', '20', '25', '30'].map(w => (
+                          <button
+                            key={w}
+                            type="button"
+                            onClick={() => {
+                              setRollWeight(w);
+                              if (weightError) setWeightError('');
+                              weightInputRef.current?.focus();
+                            }}
+                            className="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-750 text-xs font-black text-slate-200 rounded-xl border border-slate-700 transition-colors cursor-pointer active:scale-95"
+                          >
+                            {w} kg
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Step 2 Footer Navigation */}
+                    <div className="flex items-center justify-between pt-3 border-t border-slate-800/60 gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setCurrentStep(1)}
+                        className="px-4 py-2.5 bg-slate-800 hover:bg-slate-750 text-slate-300 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <ArrowLeft size={14} />
+                        <span>Back: Date</span>
+                      </button>
+
+                      <button
+                        type="submit"
+                        className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center gap-2 shadow-lg shadow-indigo-600/30 cursor-pointer"
+                      >
+                        <span>Next: Choose Measurement (Press Enter)</span>
+                        <CornerDownLeft size={14} />
+                      </button>
+                    </div>
+
+                  </form>
+
+                </div>
+              )}
+
+              {/* STEP 3 CONTAINER: Measurement Selection */}
+              {currentStep === 3 && (
+                <div className="bg-slate-900 border-2 border-indigo-500/40 p-5 rounded-3xl space-y-4 shadow-xl shadow-indigo-950/20 animate-in fade-in">
+                  
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h3 className="text-sm font-black text-white uppercase tracking-wider flex items-center gap-2">
+                        <Sparkles size={16} className="text-amber-400" />
+                        <span>Step 3: Choose Measurement (for {rollWeight || '0.00'} kg)</span>
+                      </h3>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Select roll width, then press <strong>Enter</strong> to proceed to Rate entry.
+                      </p>
+                    </div>
+                    <span className="text-[10px] bg-indigo-500/20 text-indigo-300 px-2.5 py-1 rounded-full font-mono font-bold">
+                      3 of 4
+                    </span>
+                  </div>
+
+                  {/* Active Roll Status Pill */}
+                  <div className="p-3 bg-slate-950/90 rounded-2xl border border-slate-800 flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-slate-400 font-bold">Punching Roll:</span>
+                      <span className="text-lg font-black font-mono text-indigo-400">
+                        {rollWeight ? `${parseFloat(rollWeight).toFixed(2)} kg` : '0.00 kg'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 bg-emerald-500/10 border border-emerald-500/20 px-3 py-1 rounded-xl">
+                      <DollarSign size={12} className="text-emerald-400" />
+                      <span className="text-xs font-bold text-slate-300">
+                        Default Rate: <strong className="text-emerald-400 font-mono">₹{commonRate || activeDefaultRate}/kg</strong>
+                      </span>
+                    </div>
+                  </div>
+
+                  <form onSubmit={handleMeasurementSubmit} className="space-y-4">
+                    
+                    {/* Customer Ledger History Suggestions */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] font-black uppercase tracking-wider text-indigo-400 flex items-center gap-1">
+                          <History size={11} />
+                          <span>Customer's Preferred Widths (From Ledger):</span>
+                        </span>
+                        {historySuggestions.length > 0 && (
+                          <span className="text-[8px] text-slate-500 font-medium animate-pulse">
+                            💡 Hold/Long press to remove
+                          </span>
+                        )}
+                      </div>
+
+                      {historySuggestions.length === 0 ? (
+                        <div className="text-[10px] text-slate-500 italic bg-slate-950/40 p-2.5 rounded-xl border border-slate-900">
+                          No previous width history yet for this client. Select from matrix below.
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5">
+                          {historySuggestions.map((m, idx) => {
+                            const handleStart = () => {
+                              longPressTriggeredRef.current = false;
+                              longPressTimerRef.current = setTimeout(() => {
+                                longPressTriggeredRef.current = true;
+                                if (navigator.vibrate) navigator.vibrate(50);
+                                if (onRemoveSpec) onRemoveSpec(customerId, m);
+                              }, 600);
+                            };
+
+                            const handleEnd = () => {
+                              if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+                            };
+
+                            const handleClick = (e: React.MouseEvent) => {
+                              if (longPressTriggeredRef.current) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                return;
+                              }
+                              setRollMeasurement(m);
+                            };
+
+                            return (
+                              <button
+                                key={m}
+                                type="button"
+                                onMouseDown={handleStart}
+                                onTouchStart={handleStart}
+                                onMouseUp={handleEnd}
+                                onTouchEnd={handleEnd}
+                                onMouseLeave={handleEnd}
+                                onClick={handleClick}
+                                className={`px-3 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-all cursor-pointer select-none active:scale-95 ${
+                                  rollMeasurement === m
+                                    ? 'bg-emerald-600 border-transparent text-white shadow-lg shadow-emerald-950/40 font-black'
+                                    : 'bg-slate-950 hover:bg-slate-850 border-slate-800 text-slate-300'
+                                }`}
+                              >
+                                <span className="text-[9px] bg-emerald-500/20 text-emerald-400 px-1 py-0.2 rounded font-mono font-black">
+                                  #{idx + 1}
+                                </span>
+                                <span>{m}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Fabric Measurement Matrix Grid */}
+                    <div className="space-y-2 bg-slate-950/70 p-3.5 rounded-2xl border border-slate-800">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 flex items-center gap-1">
+                          <Scissors size={11} className="text-amber-400" />
+                          <span>Fabric Measurement Matrix:</span>
+                        </span>
+                        
+                        <div className="flex bg-slate-900 p-0.5 rounded-lg border border-slate-800">
+                          {(['inch', 'cm'] as const).map(tab => (
+                            <button
+                              key={tab}
+                              type="button"
+                              onClick={() => setMatrixTab(tab)}
+                              className={`px-2.5 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider transition-all cursor-pointer ${
+                                matrixTab === tab
+                                  ? 'bg-indigo-600 text-white shadow'
+                                  : 'text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              {tab === 'inch' ? 'Inch (Dia)' : 'CM (Collar/Rib)'}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Clickable Matrix Buttons */}
+                      <div className="grid grid-cols-4 sm:grid-cols-6 gap-1.5">
+                        {(matrixTab === 'inch' ? actualInchMeasurements : actualCmMeasurements).map(m => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => setRollMeasurement(m)}
+                            className={`py-2 rounded-xl text-xs font-black text-center border transition-all cursor-pointer ${
+                              rollMeasurement === m
+                                ? 'bg-indigo-600 text-white border-transparent shadow-lg shadow-indigo-600/40 ring-2 ring-indigo-400'
+                                : 'bg-slate-900 hover:bg-slate-850 text-slate-300 border-slate-800'
+                            }`}
+                          >
+                            {m.replace(' inch', '"').replace(' cm', ' cm')}
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Custom input */}
+                      <div className="pt-2 border-t border-slate-900 flex items-center gap-2">
+                        <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider shrink-0">Selected/Custom:</span>
+                        <input
+                          ref={measurementInputRef}
+                          type="text"
+                          placeholder="e.g. 24.5 inch"
+                          value={rollMeasurement}
+                          onChange={(e) => setRollMeasurement(e.target.value)}
+                          className="flex-1 bg-slate-900 border border-slate-800 text-xs px-3 py-1.5 rounded-xl text-white font-bold placeholder:text-slate-600 outline-none focus:border-indigo-500"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Step 3 Footer Navigation */}
+                    <div className="flex items-center justify-between pt-3 border-t border-slate-800/60 gap-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCurrentStep(2);
+                          setTimeout(() => weightInputRef.current?.focus(), 80);
+                        }}
+                        className="px-4 py-2.5 bg-slate-800 hover:bg-slate-750 text-slate-300 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <ArrowLeft size={14} />
+                        <span>Back: Weight</span>
+                      </button>
+
+                      <button
+                        type="submit"
+                        className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center gap-2 shadow-lg shadow-indigo-600/30 cursor-pointer"
+                      >
+                        <span>Next: Rate Entry Command (Press Enter)</span>
+                        <ArrowRight size={14} />
+                      </button>
+                    </div>
+
+                  </form>
+
+                </div>
+              )}
+
+              {/* STEP 4 CONTAINER: Rate Entering Command */}
+              {currentStep === 4 && (
+                <div className="bg-slate-900 border-2 border-emerald-500/50 p-5 rounded-3xl space-y-5 shadow-xl shadow-emerald-950/20 animate-in fade-in">
+                  
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h3 className="text-sm font-black text-white uppercase tracking-wider flex items-center gap-2">
+                        <DollarSign size={16} className="text-emerald-400" />
+                        <span>Step 4: Enter Cutting Rate</span>
+                      </h3>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Set rate per kg. Pressing <strong>Enter</strong> adds roll to batch and starts next entry directly from <strong>Step 1 (Calendar)</strong>.
+                      </p>
+                    </div>
+                    <span className="text-[10px] bg-emerald-500/20 text-emerald-300 px-2.5 py-1 rounded-full font-mono font-bold">
+                      4 of 4
+                    </span>
+                  </div>
+
+                  {/* Active Roll Status Summary Card */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-950/90 p-3.5 rounded-2xl border border-slate-800">
+                    <div>
+                      <span className="text-[9px] font-black uppercase text-slate-500 block">Date</span>
+                      <span className="text-xs font-bold text-white font-mono truncate block">
+                        {formatDateLabel(customDate).split(',')[0]}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[9px] font-black uppercase text-slate-500 block">Roll Weight</span>
+                      <span className="text-xs font-black text-indigo-400 font-mono block">
+                        {rollWeight ? `${parseFloat(rollWeight).toFixed(2)} kg` : '0.00 kg'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[9px] font-black uppercase text-slate-500 block">Measurement</span>
+                      <span className="text-xs font-bold text-white font-mono block">
+                        {rollMeasurement || '24 inch'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[9px] font-black uppercase text-slate-500 block">Roll Total</span>
+                      <span className="text-xs font-black text-emerald-400 font-mono block">
+                        ₹{((parseFloat(rollWeight) || 0) * (parseFloat(rollRate !== '' ? rollRate : commonRate) || activeDefaultRate)).toFixed(2)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <form onSubmit={handleRateSubmit} className="space-y-4">
+                    
+                    {/* Highly Visible Rate Input Box */}
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1">
+                        <DollarSign size={12} className="text-emerald-400" />
+                        <span>Cutting Rate (₹ / KG):</span>
+                      </label>
+                      <div className="relative">
+                        <span className="absolute left-6 top-1/2 -translate-y-1/2 font-mono font-black text-emerald-400 text-3xl sm:text-4xl select-none">
+                          ₹
+                        </span>
+                        <input
+                          ref={rateInputRef}
+                          type="number"
+                          step="any"
+                          placeholder={(commonRate || activeDefaultRate).toString()}
+                          value={rollRate !== '' ? rollRate : commonRate}
+                          onChange={(e) => {
+                            setRollRate(e.target.value);
+                            if (rateError) setRateError('');
+                          }}
+                          className={`w-full bg-slate-950 text-white font-mono font-black text-4xl sm:text-5xl py-6 px-16 rounded-2xl border-2 outline-none text-center shadow-inner tracking-tight placeholder:text-slate-700 transition-all ${
+                            rateError ? 'border-rose-500 ring-2 ring-rose-500/20' : 'border-emerald-500/60 focus:border-emerald-400 focus:ring-4 focus:ring-emerald-500/20'
+                          }`}
+                        />
+                        <span className="absolute right-6 top-1/2 -translate-y-1/2 font-mono font-black text-slate-600 text-lg uppercase select-none">
+                          / KG
+                        </span>
+                      </div>
+                    </div>
+
+                    {rateError && (
+                      <div className="p-2.5 bg-rose-500/10 border border-rose-500/20 text-rose-400 rounded-xl text-xs flex items-center gap-2">
+                        <AlertCircle size={14} className="shrink-0" />
+                        <span>{rateError}</span>
+                      </div>
+                    )}
+
+                    {/* Quick Preset Rate Chips */}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[9px] font-black uppercase text-slate-400 block tracking-wider">
+                          Quick 1-Tap Rate Presets:
+                        </span>
+                        {customerId && (
+                          <button
+                            type="button"
+                            onClick={() => setIsRateSuggestionsModalOpen(true)}
+                            className="text-[9px] font-bold text-indigo-400 hover:text-indigo-300 flex items-center gap-1 cursor-pointer underline"
+                          >
+                            <History size={10} />
+                            <span>Client History</span>
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap gap-2">
+                        {/* Client Past Suggestions */}
+                        {clientRateSuggestions.slice(0, 3).map(s => (
+                          <button
+                            key={`rate_sug_${s.rate}_${s.fabricType}`}
+                            type="button"
+                            onClick={() => {
+                              setRollRate(s.rate.toString());
+                              setCommonRate(s.rate.toString());
+                              rateInputRef.current?.focus();
+                            }}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-black font-mono border transition-all cursor-pointer ${
+                              (rollRate === s.rate.toString() || (rollRate === '' && commonRate === s.rate.toString()))
+                                ? 'bg-emerald-600 text-white border-transparent shadow-md'
+                                : 'bg-slate-800 hover:bg-slate-700 text-emerald-300 border-emerald-500/30'
+                            }`}
+                          >
+                            Client Past: ₹{s.rate}
+                          </button>
+                        ))}
+
+                        {/* Standard Fabric Rate */}
+                        {rates[fabricType as keyof FabricRates] && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const std = (rates[fabricType as keyof FabricRates] || 0).toString();
+                              setRollRate(std);
+                              setCommonRate(std);
+                              rateInputRef.current?.focus();
+                            }}
+                            className="px-3 py-1.5 bg-indigo-900/40 hover:bg-indigo-900/70 text-indigo-300 border border-indigo-700/50 rounded-xl text-xs font-black font-mono transition-colors cursor-pointer"
+                          >
+                            Std {fabricType}: ₹{rates[fabricType as keyof FabricRates]}
+                          </button>
+                        )}
+
+                        {/* Common Price Points */}
+                        {['10', '12', '14', '15', '16', '18', '20'].map(r => (
+                          <button
+                            key={`chip_r_${r}`}
+                            type="button"
+                            onClick={() => {
+                              setRollRate(r);
+                              setCommonRate(r);
+                              rateInputRef.current?.focus();
+                            }}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-black font-mono border transition-all cursor-pointer ${
+                              (rollRate === r || (rollRate === '' && commonRate === r))
+                                ? 'bg-emerald-600 text-white border-transparent shadow-md'
+                                : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
+                            }`}
+                          >
+                            ₹{r}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Step 4 Footer Navigation */}
+                    <div className="flex items-center justify-between pt-3 border-t border-slate-800/60 gap-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCurrentStep(3);
+                          setTimeout(() => measurementInputRef.current?.focus(), 80);
+                        }}
+                        className="px-4 py-3 bg-slate-800 hover:bg-slate-750 text-slate-300 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <ArrowLeft size={14} />
+                        <span>Back: Measurement</span>
+                      </button>
+
+                      <button
+                        type="submit"
+                        className="flex-1 py-3 px-6 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 shadow-lg shadow-emerald-950 cursor-pointer"
+                      >
+                        <Plus size={16} />
+                        <span>Add Roll & Next Date (Press Enter ↵)</span>
+                      </button>
+                    </div>
+
+                  </form>
+
+                </div>
+              )}
+
+            </div>
+          ) : (
+            /* AI Handwritten Photo Scanner Section */
+            <div className="bg-slate-900 border border-indigo-500/20 p-6 rounded-2xl space-y-5 shadow-xl shadow-indigo-950/20">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-black uppercase tracking-widest text-indigo-400 flex items-center gap-1.5">
+                  <Camera size={12} className="text-indigo-400" />
+                  <span>AI Handwritten Ledger Scanner</span>
+                </h3>
+                <span className="text-[9px] bg-emerald-500/10 text-emerald-400 px-2 py-0.5 rounded uppercase font-black tracking-wider animate-pulse">
+                  Gemini Active
+                </span>
+              </div>
+
+              {!ocrImage ? (
+                <div className="border-2 border-dashed border-slate-800 hover:border-indigo-500/40 bg-slate-950/40 hover:bg-slate-950/60 transition-all rounded-2xl p-8 text-center flex flex-col items-center justify-center gap-3 group relative cursor-pointer">
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={handleImageChange}
+                    className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                  />
+                  <div className="p-4 bg-slate-900 group-hover:bg-slate-850 rounded-full text-indigo-400 transition-colors">
+                    <Upload size={24} />
+                  </div>
+                  <div>
+                    <p className="text-xs font-black text-slate-300">Take a Photo or Select Ledger Image</p>
+                    <p className="text-[10px] text-slate-500 mt-1">Supports camera snapshots on mobile, JPG, PNG up to 10MB</p>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="flex gap-4 items-start bg-slate-950/50 p-3 rounded-xl border border-slate-800">
+                    <img
+                      src={ocrImage}
+                      alt="Handwritten ledger preview"
+                      referrerPolicy="no-referrer"
+                      className="w-20 h-20 object-cover rounded-lg border border-slate-800 bg-slate-900 shrink-0"
+                    />
+                    <div className="flex-1 min-w-0 space-y-1">
+                      <p className="text-xs font-black text-slate-300 truncate">ledger_snapshot.jpg</p>
+                      <p className="text-[10px] text-slate-500">Image loaded. Ready for digit extraction.</p>
+                      <div className="flex gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => { setOcrImage(null); setOcrResult(null); }}
+                          className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-[9px] font-black uppercase tracking-wider transition-colors cursor-pointer"
+                        >
+                          Change Photo
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {!ocrResult && !isOcrLoading && (
+                    <button
+                      type="button"
+                      onClick={handleRunOcr}
+                      className="w-full py-3 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white rounded-xl font-black text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 shadow-lg shadow-emerald-950 cursor-pointer"
+                    >
+                      <Sparkles size={14} className="animate-bounce" />
+                      <span>⚡ Extract Handwritten Rolls</span>
+                    </button>
+                  )}
+
+                  {isOcrLoading && (
+                    <div className="bg-slate-950/80 p-6 rounded-xl border border-slate-800 text-center space-y-3">
+                      <Loader2 size={24} className="animate-spin text-indigo-400 mx-auto" />
+                      <div>
+                        <p className="text-xs font-black text-slate-300">Gemini is parsing handwriting...</p>
+                        <p className="text-[9px] text-slate-500 mt-1 font-bold">OCR-ing shop ledger, matching columns, reading weights</p>
+                      </div>
+                    </div>
+                  )}
+
+                  {ocrError && (
+                    <div className="p-3 bg-rose-500/10 border border-rose-500/20 text-rose-400 rounded-xl text-[10px] flex items-center gap-2">
+                      <AlertTriangle size={14} className="shrink-0" />
+                      <span>{ocrError}</span>
+                    </div>
+                  )}
+
+                  {ocrResult && tempOcrRolls.length > 0 && (
+                    <div className="space-y-3">
+                      <div className="p-3 bg-slate-950/80 border border-slate-800 rounded-xl space-y-1.5">
+                        <div className="flex justify-between items-center text-[10px]">
+                          <span className="text-slate-500 uppercase font-black">AI Detection Logs:</span>
+                          <span className="text-indigo-400 font-bold">Successfully Parsed!</span>
+                        </div>
+                        {ocrResult.clientName && (
+                          <p className="text-xs text-slate-300">
+                            👤 Client Name matched: <strong className="text-indigo-300">{ocrResult.clientName}</strong>
+                          </p>
+                        )}
+                        {ocrResult.fabricType && (
+                          <p className="text-xs text-slate-300">
+                            🧵 Fabric matched: <strong className="text-indigo-300">{ocrResult.fabricType}</strong>
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="border border-slate-800 rounded-xl overflow-hidden bg-slate-950/40">
+                        <div className="bg-slate-900 px-3 py-2 border-b border-slate-800 flex items-center justify-between">
+                          <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
+                            Extracted Roll Entries ({tempOcrRolls.filter(r => r.checked).length} selected)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const allChecked = tempOcrRolls.every(r => r.checked);
+                              setTempOcrRolls(tempOcrRolls.map(r => ({ ...r, checked: !allChecked })));
+                            }}
+                            className="text-[9px] font-bold text-slate-400 hover:text-white uppercase tracking-wider cursor-pointer"
+                          >
+                            Toggle All
+                          </button>
+                        </div>
+
+                        <div className="max-h-48 overflow-y-auto divide-y divide-slate-900">
+                          {tempOcrRolls.map((roll, rIdx) => (
+                            <div key={rIdx} className="p-2.5 flex items-center gap-3 hover:bg-slate-900/40 transition-colors">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const updated = [...tempOcrRolls];
+                                  updated[rIdx].checked = !updated[rIdx].checked;
+                                  setTempOcrRolls(updated);
+                                }}
+                                className="text-slate-500 hover:text-white transition-colors cursor-pointer"
+                              >
+                                {roll.checked ? (
+                                  <CheckSquare size={15} className="text-emerald-500" />
+                                ) : (
+                                  <Square size={15} />
+                                )}
+                              </button>
+
+                              <span className="text-[10px] font-mono text-slate-600 font-bold">
+                                #{rIdx + 1}
+                              </span>
+
+                              <div className="flex-1 flex gap-2">
+                                <div className="w-[45%]">
+                                  <span className="text-[8px] text-slate-500 uppercase block font-black leading-none mb-0.5">Weight (kg)</span>
+                                  <input
+                                    type="number"
+                                    value={roll.weight}
+                                    onChange={(e) => {
+                                      const updated = [...tempOcrRolls];
+                                      updated[rIdx].weight = e.target.value;
+                                      setTempOcrRolls(updated);
+                                    }}
+                                    className="w-full bg-slate-900 border border-slate-800 text-[11px] px-2 py-1 rounded text-white font-mono font-bold"
+                                  />
+                                </div>
+
+                                <div className="w-[30%]">
+                                  <span className="text-[8px] text-slate-500 uppercase block font-black leading-none mb-0.5">Width</span>
+                                  <input
+                                    type="text"
+                                    value={roll.measurement}
+                                    onChange={(e) => {
+                                      const updated = [...tempOcrRolls];
+                                      updated[rIdx].measurement = e.target.value;
+                                      setTempOcrRolls(updated);
+                                    }}
+                                    className="w-full bg-slate-900 border border-slate-800 text-[11px] px-2 py-1 rounded text-white font-bold"
+                                  />
+                                </div>
+
+                                <div className="w-[25%]">
+                                  <span className="text-[8px] text-slate-500 uppercase block font-black leading-none mb-0.5">Rate</span>
+                                  <input
+                                    type="number"
+                                    placeholder="Default"
+                                    value={roll.rate}
+                                    onChange={(e) => {
+                                      const updated = [...tempOcrRolls];
+                                      updated[rIdx].rate = e.target.value;
+                                      setTempOcrRolls(updated);
+                                    }}
+                                    className="w-full bg-slate-900 border border-slate-800 text-[11px] px-2 py-1 rounded text-white font-mono font-bold placeholder:text-slate-600"
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => { setOcrImage(null); setOcrResult(null); setTempOcrRolls([]); }}
+                          className="flex-1 py-2 bg-slate-850 hover:bg-slate-800 text-slate-300 rounded-xl font-bold text-[10px] uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 border border-slate-800 cursor-pointer"
+                        >
+                          <RefreshCw size={11} />
+                          <span>Clear / Reset</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleAppendOcrRolls}
+                          className="flex-[2] py-2 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white rounded-xl font-black text-[10px] uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-950 cursor-pointer"
+                        >
+                          <Plus size={12} />
+                          <span>Append Selected to Batch</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Internal Private Note */}
+          <div className="mt-auto pt-2">
+            <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1">
+              Private Note / Batch Reference
+            </label>
+            <textarea
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="e.g. Combined batch, skipping Sunday night slot billing"
+              rows={2}
+              className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs font-bold text-white placeholder:text-slate-500 outline-none resize-none focus:border-indigo-500"
+            />
+          </div>
+
+        </div>
+
+        {/* Right Side: Rolls Feed, Totals, Save Unlock Panel */}
+        <div className="w-full lg:w-[42%] bg-slate-900/40 p-6 flex flex-col justify-between overflow-hidden">
+          
+          {/* Rolls Feed Section */}
+          <div className="flex-1 flex flex-col overflow-hidden gap-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-black uppercase tracking-widest text-slate-300 flex items-center gap-2">
+                <span>Rolls Added to Batch</span>
+                <span className="text-[10px] bg-indigo-500/20 text-indigo-300 px-2.5 py-0.5 rounded-full font-bold">
+                  {batchItems.length} Rolls
+                </span>
+              </h3>
+              
+              {batchItems.length > 0 && (
+                <button
+                  onClick={handleClearBatch}
+                  className="text-[9px] font-black text-slate-500 hover:text-red-400 uppercase tracking-wider cursor-pointer"
+                >
+                  Clear All
+                </button>
+              )}
+            </div>
+
+            {batchItems.length === 0 ? (
+              <div className="flex-1 border border-dashed border-slate-800 rounded-3xl flex flex-col items-center justify-center p-6 text-slate-500">
+                <Layers size={38} className="text-slate-700 stroke-[1.5] mb-2 animate-pulse" />
+                <span className="text-xs font-black text-slate-400">Batch is currently empty</span>
+                <span className="text-[10px] text-slate-500 text-center mt-1 max-w-[220px]">
+                  Follow <strong>Step 1 (Date)</strong> ➔ <strong>Step 2 (Weight)</strong> ➔ <strong>Step 3 (Width)</strong> to add rolls.
+                </span>
+              </div>
+            ) : (
+              <div className="flex-1 overflow-y-auto space-y-2 pr-1.5 scrollbar-thin">
+                {batchItems.map((item, index) => (
+                  <div
+                    key={item.id}
+                    className="p-3 bg-slate-900/90 border border-slate-800 rounded-2xl flex items-center justify-between gap-3 text-xs font-mono shadow-sm"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <span className="text-[10px] font-black bg-indigo-500/10 text-indigo-400 px-2 py-1 rounded-lg">
+                        #{index + 1}
+                      </span>
+                      <div>
+                        <span className="font-black text-white text-sm">{item.weight.toFixed(2)} kg</span>
+                        <span className="text-[10px] text-slate-400 block mt-0.5">
+                          Width: <span className="font-bold text-slate-200">{item.measurement || '24 inch'}</span>
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      <div className="text-right">
+                        <div className="font-black text-emerald-400">
+                          ₹{(item.weight * (item.rate ?? activeDefaultRate)).toLocaleString()}
+                        </div>
+                        <div className="text-[9px] text-slate-500">
+                          @ ₹{item.rate ?? activeDefaultRate}/kg
+                        </div>
+                      </div>
+
+                      <button
+                        onClick={() => handleDeleteRoll(item.id)}
+                        className="p-1.5 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors cursor-pointer"
+                        title="Remove Roll"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Bottom Interactive Summaries & Save Lock/Unlock Action */}
+          <div className="mt-6 space-y-4 pt-4 border-t border-slate-800">
+            
+            {/* Accumulator Panel */}
+            <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl grid grid-cols-2 gap-4 shadow-sm">
+              <div className="space-y-0.5">
+                <span className="text-[9px] font-black uppercase text-slate-400 block">
+                  Total Cumulative Weight:
+                </span>
+                <span className="text-2xl font-black font-mono text-white">
+                  {totalWeight.toFixed(2)} <span className="text-xs text-slate-400">kg</span>
+                </span>
+              </div>
+              <div className="space-y-0.5 text-right">
+                <span className="text-[9px] font-black uppercase text-slate-400 block">
+                  Total Batch Value:
+                </span>
+                <span className="text-2xl font-black font-mono text-emerald-400">
+                  ₹{totalCost.toLocaleString()}
+                </span>
+              </div>
+            </div>
+
+            {/* Save Status & Lock Banner */}
+            {!isSaveUnlocked ? (
+              <div className="p-3 bg-amber-500/10 border border-amber-500/20 text-amber-300 rounded-2xl text-[11px] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Lock size={14} className="text-amber-400 shrink-0" />
+                  <span>
+                    <strong>Save Locked:</strong> {!customerId ? 'Select a customer' : 'Add at least 1 roll to unlock'}
+                  </span>
+                </div>
+                <span className="text-[9px] uppercase font-bold bg-amber-500/20 px-2 py-0.5 rounded">
+                  Pending Data
+                </span>
+              </div>
+            ) : (
+              <div className="p-2.5 bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 rounded-2xl text-[11px] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Unlock size={14} className="text-emerald-400 shrink-0" />
+                  <span>
+                    <strong>Save Unlocked:</strong> Ready to post {batchItems.length} rolls to ledger
+                  </span>
+                </div>
+                <span className="text-[9px] uppercase font-bold bg-emerald-500/20 px-2 py-0.5 rounded font-mono">
+                  All Data Entered
+                </span>
+              </div>
+            )}
+
+            {/* Action Buttons */}
+            <div className="flex gap-3">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-3 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-2xl font-black text-xs uppercase tracking-wider transition-all cursor-pointer"
+              >
+                Cancel
+              </button>
+              
+              <button
+                type="button"
+                onClick={handleSave}
+                disabled={!isSaveUnlocked}
+                className={`flex-1 py-3.5 rounded-2xl font-black text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 shadow-lg cursor-pointer ${
+                  isSaveUnlocked
+                    ? 'bg-gradient-to-r from-emerald-600 to-indigo-600 hover:from-emerald-500 hover:to-indigo-500 text-white shadow-emerald-950 active:scale-[0.99]'
+                    : 'bg-slate-800 text-slate-500 border border-slate-700/50 cursor-not-allowed opacity-60'
+                }`}
+              >
+                {isSaveUnlocked ? (
+                  <>
+                    <Save size={16} />
+                    <span>Save & Post to Ledger ({batchItems.length} Rolls)</span>
+                  </>
+                ) : (
+                  <>
+                    <Lock size={15} />
+                    <span>Save Locked (Complete Entry)</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+          </div>
+
+        </div>
+
+      </div>
+
+      {/* Rate Suggestions Popup Modal */}
+      {isRateSuggestionsModalOpen && customerId && (
+        <RateSuggestionsModal
+          isOpen={isRateSuggestionsModalOpen}
+          onClose={() => setIsRateSuggestionsModalOpen(false)}
+          customer={customers.find(c => c.id === customerId) || null}
+          transactions={transactions}
+          currentFabricType={fabricType}
+          standardRates={rates}
+          onSelectRate={(rateVal, fabType) => {
+            setCommonRate(rateVal.toString());
+            setRollRate(rateVal.toString());
+            if (fabType && Object.keys(rates).includes(fabType)) {
+              setFabricType(fabType);
+            }
+          }}
+        />
+      )}
+
+    </div>
+  );
+}

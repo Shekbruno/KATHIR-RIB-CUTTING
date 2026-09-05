@@ -1,0 +1,6 @@
+{
+  "name": "Rib Cutting Ledger",
+  "description": "A high-efficiency, offline-first ledger for rib-cutting fabric units, designed for managers to log cutting weights and owners to track collections and generate thermal receipt PDFs.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

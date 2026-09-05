@@ -1,0 +1,393 @@
+{
+  "customers": [
+    {
+      "id": "1",
+      "name": "Arun Textiles",
+      "phone": "9876543210",
+      "balance": 8283,
+      "lastActive": "2026-07-15T18:06:12.414Z"
+    },
+    {
+      "id": "2",
+      "name": "Sree Amman Knits",
+      "phone": "9988776655",
+      "balance": 3200,
+      "lastActive": "2026-07-10T14:24:49.812Z"
+    },
+    {
+      "id": "3",
+      "name": "Vijay Fabrics",
+      "phone": "9000011223",
+      "balance": 900,
+      "lastActive": "2026-07-10T17:27:48.243Z"
+    },
+    {
+      "id": "4",
+      "name": "Tiruppur Exports",
+      "phone": "8887776661",
+      "balance": 5420,
+      "lastActive": "2026-07-08T10:24:49.812Z"
+    }
+  ],
+  "transactions": [
+    {
+      "id": "tx_1783704468243",
+      "customerId": "3",
+      "customerName": "Vijay Fabrics",
+      "type": "cutting",
+      "fabricType": "Rib 2x2",
+      "rate": 450,
+      "weight": 2,
+      "amount": 900,
+      "note": "",
+      "createdAt": "2026-07-10T17:27:48.243Z",
+      "recordedBy": "Manager"
+    },
+    {
+      "id": "t1",
+      "customerId": "1",
+      "customerName": "Arun Textiles",
+      "type": "cutting",
+      "fabricType": "Rib 1x1",
+      "rate": 430,
+      "weight": 25,
+      "amount": 10750,
+      "note": "14 inch cutting targets, high tension",
+      "createdAt": "2026-07-10T15:54:49.812Z",
+      "recordedBy": "Manager"
+    },
+    {
+      "id": "t2",
+      "customerId": "1",
+      "customerName": "Arun Textiles",
+      "type": "cutting",
+      "fabricType": "Lycra Rib",
+      "rate": 470,
+      "weight": 8,
+      "amount": 3750,
+      "note": "Sample batch collar trim",
+      "createdAt": "2026-07-10T16:24:49.812Z",
+      "recordedBy": "Manager"
+    },
+    {
+      "id": "t3",
+      "customerId": "2",
+      "customerName": "Sree Amman Knits",
+      "type": "cutting",
+      "fabricType": "Collar",
+      "rate": 435,
+      "weight": 7.35,
+      "amount": 3200,
+      "note": "22 cm standard collar",
+      "createdAt": "2026-07-10T14:24:49.812Z",
+      "recordedBy": "Manager"
+    },
+    {
+      "id": "t4",
+      "customerId": "3",
+      "customerName": "Vijay Fabrics",
+      "type": "payment",
+      "amount": -5000,
+      "note": "Received cash in office",
+      "createdAt": "2026-07-09T16:24:49.812Z",
+      "recordedBy": "Owner"
+    },
+    {
+      "id": "t5",
+      "customerId": "4",
+      "customerName": "Tiruppur Exports",
+      "type": "cutting",
+      "fabricType": "Rib 2x2",
+      "rate": 450,
+      "weight": 12.04,
+      "amount": 5420,
+      "note": "Urgent export delivery",
+      "createdAt": "2026-07-08T10:24:49.812Z",
+      "recordedBy": "Manager"
+    },
+    {
+      "id": "tx_1783968380515",
+      "customerId": "1",
+      "customerName": "Arun Textiles",
+      "type": "cutting",
+      "fabricType": "Rib 1x1",
+      "rate": 430,
+      "weight": 13,
+      "amount": 5590,
+      "note": "",
+      "createdAt": "2026-07-13T18:46:20.515Z",
+      "recordedBy": "Manager",
+      "tag": "Regular",
+      "specification": "21 cm"
+    },
+    {
+      "id": "tx_1784072142958",
+      "customerId": "1",
+      "customerName": "Arun Textiles",
+      "type": "payment",
+      "amount": -13000,
+      "note": "Cash",
+      "createdAt": "2026-07-14T23:35:42.958Z",
+      "recordedBy": "Manager"
+    },
+    {
+      "id": "tx_1784074135099",
+      "customerId": "1",
+      "customerName": "Arun Textiles",
+      "type": "payment",
+      "amount": -1000,
+      "note": "Cash",
+      "createdAt": "2026-07-15T00:08:55.099Z",
+      "recordedBy": "Manager"
+    },
+    {
+      "id": "tx_1784138772414",
+      "customerId": "1",
+      "customerName": "Arun Textiles",
+      "type": "cutting",
+      "fabricType": "Rib 1x1",
+      "rate": 430,
+      "weight": 5.1,
+      "amount": 2193,
+      "note": "",
+      "createdAt": "2026-07-15T18:06:12.414Z",
+      "recordedBy": "Manager",
+      "tag": "Regular",
+      "specification": "2.3"
+    }
+  ],
+  "rates": {
+    "Rib 1x1": 430,
+    "Rib 2x2": 450,
+    "Lycra Rib": 470,
+    "Collar": 435,
+    "Custom": 0
+  },
+  "expenses": [],
+  "otcServices": [
+    {
+      "id": "otc_1783968626280",
+      "serviceType": "Sample Cut",
+      "amount": 20,
+      "note": "Quick Spot Collection",
+      "createdAt": "2026-07-13T18:50:26.280Z"
+    }
+  ],
+  "employees": [
+    {
+      "id": "e1",
+      "name": "Ramesh Kumar",
+      "phone": "9443210987",
+      "role": "Senior Cutter",
+      "wageType": "Daily",
+      "wageRate": 600,
+      "otRate": 80,
+      "createdAt": "2026-07-07T10:24:04.692Z"
+    },
+    {
+      "id": "e2",
+      "name": "Muthu Vel",
+      "phone": "9843152763",
+      "role": "Helper & Loader",
+      "wageType": "PieceRate",
+      "wageRate": 15,
+      "otRate": 60,
+      "createdAt": "2026-07-07T10:24:04.692Z"
+    },
+    {
+      "id": "e3",
+      "name": "Selvi Mani",
+      "phone": "8220193847",
+      "role": "Finishing Specialist",
+      "wageType": "Daily",
+      "wageRate": 500,
+      "otRate": 70,
+      "createdAt": "2026-07-07T10:24:04.692Z"
+    }
+  ],
+  "attendance": [
+    {
+      "id": "a1",
+      "employeeId": "e1",
+      "employeeName": "Ramesh Kumar",
+      "date": "2026-07-10",
+      "status": "Present",
+      "otHours": 2,
+      "calculatedWage": 760,
+      "note": "Completed urgent Rib cutting",
+      "createdAt": "2026-07-10T10:24:04.692Z"
+    },
+    {
+      "id": "a2",
+      "employeeId": "e2",
+      "employeeName": "Muthu Vel",
+      "date": "2026-07-10",
+      "status": "Present",
+      "otHours": 0,
+      "pieceWeight": 32,
+      "calculatedWage": 480,
+      "note": "Weight recorded by Manager",
+      "createdAt": "2026-07-10T10:24:04.692Z"
+    },
+    {
+      "id": "a3",
+      "employeeId": "e3",
+      "employeeName": "Selvi Mani",
+      "date": "2026-07-10",
+      "status": "HalfDay",
+      "otHours": 1,
+      "calculatedWage": 320,
+      "note": "Left early for family function",
+      "createdAt": "2026-07-10T10:24:04.692Z"
+    },
+    {
+      "id": "a4",
+      "employeeId": "e1",
+      "employeeName": "Ramesh Kumar",
+      "date": "2026-07-11",
+      "status": "Present",
+      "otHours": 0,
+      "calculatedWage": 600,
+      "note": "On time",
+      "createdAt": "2026-07-11T10:24:04.692Z"
+    },
+    {
+      "id": "a5",
+      "employeeId": "e2",
+      "employeeName": "Muthu Vel",
+      "date": "2026-07-11",
+      "status": "Present",
+      "otHours": 3,
+      "pieceWeight": 45,
+      "calculatedWage": 855,
+      "note": "High volume output support",
+      "createdAt": "2026-07-11T10:24:04.692Z"
+    },
+    {
+      "id": "a6",
+      "employeeId": "e3",
+      "employeeName": "Selvi Mani",
+      "date": "2026-07-11",
+      "status": "Absent",
+      "otHours": 0,
+      "calculatedWage": 0,
+      "note": "Sick leave",
+      "createdAt": "2026-07-11T10:24:04.692Z"
+    },
+    {
+      "employeeId": "e1",
+      "employeeName": "Ramesh Kumar",
+      "date": "2026-07-13",
+      "status": "Present",
+      "otHours": 0,
+      "calculatedWage": 600,
+      "note": "",
+      "id": "att_tvra3pi3e",
+      "createdAt": "2026-07-13T16:59:40.494Z"
+    },
+    {
+      "employeeId": "e2",
+      "employeeName": "Muthu Vel",
+      "date": "2026-07-13",
+      "status": "Present",
+      "otHours": 0,
+      "pieceWeight": 0,
+      "calculatedWage": 0,
+      "note": "",
+      "id": "att_ay1hnb4xx",
+      "createdAt": "2026-07-13T16:59:40.494Z"
+    },
+    {
+      "employeeId": "e3",
+      "employeeName": "Selvi Mani",
+      "date": "2026-07-13",
+      "status": "Present",
+      "otHours": 0,
+      "calculatedWage": 500,
+      "note": "",
+      "id": "att_pte6o8sqz",
+      "createdAt": "2026-07-13T16:59:40.494Z"
+    },
+    {
+      "employeeId": "e1",
+      "employeeName": "Ramesh Kumar",
+      "date": "2026-07-14",
+      "status": "Absent",
+      "otHours": 0,
+      "calculatedWage": 0,
+      "note": "",
+      "id": "att_sbhthlxpg",
+      "createdAt": "2026-07-14T23:26:14.542Z"
+    },
+    {
+      "employeeId": "e2",
+      "employeeName": "Muthu Vel",
+      "date": "2026-07-14",
+      "status": "Present",
+      "otHours": 0,
+      "pieceWeight": 0,
+      "calculatedWage": 0,
+      "note": "",
+      "id": "att_3sropdneh",
+      "createdAt": "2026-07-14T23:26:14.542Z"
+    },
+    {
+      "employeeId": "e3",
+      "employeeName": "Selvi Mani",
+      "date": "2026-07-14",
+      "status": "Present",
+      "otHours": 0,
+      "calculatedWage": 500,
+      "note": "",
+      "id": "att_ol2d3b2u6",
+      "createdAt": "2026-07-14T23:26:14.542Z"
+    },
+    {
+      "employeeId": "e1",
+      "employeeName": "Ramesh Kumar",
+      "date": "2026-07-14",
+      "status": "Absent",
+      "otHours": 0,
+      "calculatedWage": 0,
+      "note": "",
+      "id": "att_yvhq60nzf",
+      "createdAt": "2026-07-14T23:26:16.087Z"
+    },
+    {
+      "employeeId": "e2",
+      "employeeName": "Muthu Vel",
+      "date": "2026-07-14",
+      "status": "Present",
+      "otHours": 0,
+      "pieceWeight": 0,
+      "calculatedWage": 0,
+      "note": "",
+      "id": "att_yc0q1yrlh",
+      "createdAt": "2026-07-14T23:26:16.087Z"
+    },
+    {
+      "employeeId": "e3",
+      "employeeName": "Selvi Mani",
+      "date": "2026-07-14",
+      "status": "Present",
+      "otHours": 0,
+      "calculatedWage": 500,
+      "note": "",
+      "id": "att_4vhzk4hje",
+      "createdAt": "2026-07-14T23:26:16.087Z"
+    }
+  ],
+  "wagePayments": [
+    {
+      "id": "wp1",
+      "employeeId": "e1",
+      "employeeName": "Ramesh Kumar",
+      "amount": 500,
+      "paymentDate": "2026-07-11",
+      "paymentMethod": "GPay/UPI",
+      "note": "Weekly advance payout requested",
+      "createdAt": "2026-07-11T16:24:04.692Z"
+    }
+  ],
+  "updatedAt": "2026-07-16T18:25:46.622Z"
+}
