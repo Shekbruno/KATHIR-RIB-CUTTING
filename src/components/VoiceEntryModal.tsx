@@ -1,22 +1,28 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
-import { 
-  Mic, 
-  MicOff, 
-  Volume2, 
-  X, 
-  Sparkles, 
-  FileText, 
-  RotateCcw, 
-  User, 
-  HelpCircle,
-  CheckCircle2,
-  Edit3,
-  Globe,
-  ChevronDown,
-  ChevronUp
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import {
+  Mic,
+  MicOff,
+  X,
+  History,
+  Headphones,
+  Check,
+  RotateCcw,
+  Send
 } from 'lucide-react';
 import { Customer } from '../types';
+import { formatDateShortLabel, getTodayLocalDateStr } from '../lib/dateParser';
+import {
+  AssistantDraft,
+  AssistantField,
+  AssistantTurnResult,
+  buildShortReply,
+  getNextFieldToFill,
+  learnCustomerAlias,
+  loadCustomerAliases,
+  matchCustomerInText,
+  parseAssistantTurnLocal,
+  resolveAssistantRate
+} from '../lib/assistantEngine';
 
 interface VoiceEntryModalProps {
   isOpen: boolean;
@@ -24,6 +30,9 @@ interface VoiceEntryModalProps {
   selectedCustomer: Customer | null;
   customers: Customer[];
   rates: { [key: string]: number };
+  activeRate: number;
+  formFabric: string;
+  formDate: string;
   inchMeasurements: string[];
   cmMeasurements: string[];
   onSaveVoiceEntry: (data: {
@@ -32,9 +41,30 @@ interface VoiceEntryModalProps {
     weight: number;
     measurement: string;
     rate: number;
+    date: string;
+    isCredit: boolean;
     note?: string;
   }) => void;
   showToast: (msg: string, type: 'success' | 'error' | 'info') => void;
+}
+
+type VoicePhase = 'idle' | 'listening' | 'thinking' | 'speaking' | 'muted';
+
+interface TranscriptItem {
+  id: string;
+  text: string;
+  timestamp: string;
+  kind: 'entry' | 'command' | 'chatter' | 'assistant';
+}
+
+const INTERRUPT_SETTING_KEY = 'kathir_assistant_allow_interrupt_v1';
+
+function loadInterruptSetting(): boolean {
+  try {
+    return localStorage.getItem(INTERRUPT_SETTING_KEY) === 'true';
+  } catch {
+    return false;
+  }
 }
 
 export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
@@ -43,651 +73,1442 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
   selectedCustomer,
   customers,
   rates,
+  activeRate,
+  formFabric,
+  formDate,
   onSaveVoiceEntry,
   showToast
 }) => {
-  const [isListening, setIsListening] = useState(false);
-  const [transcript, setTranscript] = useState('');
-  const [interimTranscript, setInterimTranscript] = useState('');
-  const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
-  
-  // Parsed Voice Fields
-  const [parsedWeight, setParsedWeight] = useState<number | null>(null);
-  const [parsedMeasurement, setParsedMeasurement] = useState<string>('');
-  const [parsedRate, setParsedRate] = useState<number | null>(null);
-  const [parsedFabric, setParsedFabric] = useState<string>('Rib');
-  const [parsedNote, setParsedNote] = useState<string>('Voice Entry');
-
-  const [isAiParsing, setIsAiParsing] = useState(false);
   const [language, setLanguage] = useState<'en-IN' | 'ta-IN'>('en-IN');
-  const [isSpeakingPreview, setIsSpeakingPreview] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
+  const [voicePhase, setVoicePhase] = useState<VoicePhase>('idle');
+  const [allowInterrupt, setAllowInterrupt] = useState<boolean>(() => loadInterruptSetting());
 
-  // UI Expand / Extra Toggles (Compact UI)
-  const [showHelp, setShowHelp] = useState(false);
-  const [showManualEdit, setShowManualEdit] = useState(false);
-  const [showTranscriptInput, setShowTranscriptInput] = useState(false);
+  // Overlays (triggered only by small top icons — keeps main screen uncluttered)
+  const [showHistory, setShowHistory] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
 
+  // Entry draft state
+  const [draft, setDraft] = useState<AssistantDraft>(() => ({
+    customerId: '',
+    customerName: '',
+    weight: null,
+    measurement: '',
+    spokenRateOverride: null,
+    fabricType: formFabric || 'Fine Fabric',
+    date: formDate || getTodayLocalDateStr(),
+    isCredit: false
+  }));
+
+  // Conversation state
+  const [askedField, setAskedField] = useState<AssistantField>('customer');
+  const [assistantLine, setAssistantLine] = useState<string>('');
+  const [sessionTranscript, setSessionTranscript] = useState<TranscriptItem[]>([]);
+  const [liveCaptionHistory, setLiveCaptionHistory] = useState<string[]>([]);
+  const [interimCaption, setInterimCaption] = useState<string>('');
+  const [typedInput, setTypedInput] = useState<string>('');
+  const [savedCount, setSavedCount] = useState<number>(0);
+
+  // Customer alias dictionary (learned & persisted)
+  const [aliases, setAliases] = useState<Record<string, string[]>>(() => loadCustomerAliases());
+
+  // Refs for fresh state inside speech recognition & TTS callbacks
   const recognitionRef = useRef<any>(null);
+  const wakeLockRef = useRef<any>(null);
+  const speakFallbackTimerRef = useRef<number | null>(null);
+  const restartTimerRef = useRef<number | null>(null);
+  const isOpenRef = useRef(isOpen);
+  const isMutedRef = useRef(isMuted);
+  const isSpeakingRef = useRef(false);
+  const isThinkingRef = useRef(false);
+  const allowInterruptRef = useRef(allowInterrupt);
+  const languageRef = useRef(language);
+  const draftRef = useRef(draft);
+  const askedFieldRef = useRef(askedField);
+  const customersRef = useRef(customers);
+  const aliasesRef = useRef(aliases);
+  const ratesRef = useRef(rates);
+  const activeRateRef = useRef(activeRate);
+  const formFabricRef = useRef(formFabric);
+  const formDateRef = useRef(formDate);
+  const onSaveVoiceEntryRef = useRef(onSaveVoiceEntry);
+  const isProcessingTurnRef = useRef(false);
 
-  // Sync selected customer
-  useEffect(() => {
-    if (selectedCustomer) {
-      setSelectedCustomerId(selectedCustomer.id);
-    } else if (customers.length > 0) {
-      setSelectedCustomerId(customers[0].id);
+  useEffect(() => { isOpenRef.current = isOpen; }, [isOpen]);
+  useEffect(() => { isMutedRef.current = isMuted; }, [isMuted]);
+  useEffect(() => { allowInterruptRef.current = allowInterrupt; }, [allowInterrupt]);
+  useEffect(() => { languageRef.current = language; }, [language]);
+  useEffect(() => { draftRef.current = draft; }, [draft]);
+  useEffect(() => { askedFieldRef.current = askedField; }, [askedField]);
+  useEffect(() => { customersRef.current = customers; }, [customers]);
+  useEffect(() => { aliasesRef.current = aliases; }, [aliases]);
+  useEffect(() => { ratesRef.current = rates; }, [rates]);
+  useEffect(() => { activeRateRef.current = activeRate; }, [activeRate]);
+  useEffect(() => { formFabricRef.current = formFabric; }, [formFabric]);
+  useEffect(() => { formDateRef.current = formDate; }, [formDate]);
+  useEffect(() => { onSaveVoiceEntryRef.current = onSaveVoiceEntry; }, [onSaveVoiceEntry]);
+
+  // Derived customer, resolved rate, total, and next field
+  const matchedCustomer = useMemo(
+    () => customers.find(c => c.id === draft.customerId) || null,
+    [customers, draft.customerId]
+  );
+
+  const resolvedRate = useMemo(
+    () =>
+      resolveAssistantRate(
+        matchedCustomer,
+        draft.fabricType,
+        draft.measurement,
+        draft.spokenRateOverride,
+        rates,
+        activeRate
+      ),
+    [matchedCustomer, draft.fabricType, draft.measurement, draft.spokenRateOverride, rates, activeRate]
+  );
+
+  const totalAmount = useMemo(() => {
+    if (draft.weight === null || draft.weight <= 0) return 0;
+    return Math.round(draft.weight * resolvedRate.rate);
+  }, [draft.weight, resolvedRate.rate]);
+
+  const nextField = useMemo(() => getNextFieldToFill(draft), [draft]);
+  const isReadyToSave = Boolean(draft.customerId && draft.weight && draft.weight > 0 && draft.measurement.trim());
+
+  // --- WAKE LOCK (Keep screen awake while Assistant Mode is open) ---
+  const acquireWakeLock = useCallback(async () => {
+    try {
+      const nav = navigator as any;
+      if (nav?.wakeLock?.request && document.visibilityState === 'visible') {
+        wakeLockRef.current = await nav.wakeLock.request('screen');
+      }
+    } catch {
+      // Wake Lock not supported or blocked; fail silently
     }
-  }, [selectedCustomer, customers]);
+  }, []);
 
-  // Set default rate when fabric or customer changes
+  const releaseWakeLock = useCallback(async () => {
+    try {
+      if (wakeLockRef.current) {
+        await wakeLockRef.current.release();
+        wakeLockRef.current = null;
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
-    if (parsedRate === null) {
-      const activeCust = customers.find(c => c.id === selectedCustomerId) || selectedCustomer;
-      if (activeCust?.customRates && activeCust.customRates[parsedFabric]) {
-        setParsedRate(activeCust.customRates[parsedFabric]);
-      } else if (rates[parsedFabric]) {
-        setParsedRate(rates[parsedFabric]);
-      } else {
-        setParsedRate(180); // Default fallback
+    if (!isOpen) return;
+    acquireWakeLock();
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && isOpenRef.current) {
+        acquireWakeLock();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      releaseWakeLock();
+    };
+  }, [isOpen, acquireWakeLock, releaseWakeLock]);
+
+  // --- SPEECH RECOGNITION CONTROL ---
+  const stopRecognition = useCallback(() => {
+    if (restartTimerRef.current) {
+      window.clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.onend = null;
+        recognitionRef.current.onerror = null;
+        recognitionRef.current.onresult = null;
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+      recognitionRef.current = null;
+    }
+  }, []);
+
+  const cancelSpeech = useCallback(() => {
+    if (speakFallbackTimerRef.current) {
+      window.clearTimeout(speakFallbackTimerRef.current);
+      speakFallbackTimerRef.current = null;
+    }
+    isSpeakingRef.current = false;
+    if ('speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
       }
     }
-  }, [parsedFabric, selectedCustomerId, customers, selectedCustomer, rates]);
+  }, []);
 
-  // Initialize Speech Recognition
-  useEffect(() => {
-    if (!isOpen) {
-      stopListening();
+  // Forward ref to startRecognition & processUtterance so they can cross-reference cleanly
+  const processUtteranceRef = useRef<(raw: string) => Promise<void>>(async () => {});
+
+  const startRecognition = useCallback(() => {
+    if (!isOpenRef.current || isMutedRef.current) return;
+    if (isSpeakingRef.current && !allowInterruptRef.current) return;
+
+    const SpeechRecognitionCtor =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognitionCtor) {
+      setVoicePhase('idle');
       return;
     }
 
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (SpeechRecognition) {
-      const recognition = new SpeechRecognition();
+    stopRecognition();
+
+    try {
+      const recognition = new SpeechRecognitionCtor();
+      recognition.lang = languageRef.current;
       recognition.continuous = true;
       recognition.interimResults = true;
-      recognition.lang = language;
+      recognition.maxAlternatives = 1;
 
       recognition.onstart = () => {
-        setIsListening(true);
+        if (!isOpenRef.current) return;
+        if (!isSpeakingRef.current && !isThinkingRef.current && !isMutedRef.current) {
+          setVoicePhase('listening');
+        }
       };
 
       recognition.onresult = (event: any) => {
-        let currentFinal = '';
-        let currentInterim = '';
+        if (!isOpenRef.current || isMutedRef.current) return;
 
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          const trans = event.results[i][0].transcript;
-          if (event.results[i].isFinal) {
-            currentFinal += trans + ' ';
+        // If user has earphone interrupt enabled and speaks while assistant is talking, stop speech immediately
+        if (isSpeakingRef.current) {
+          if (allowInterruptRef.current) {
+            cancelSpeech();
+            setVoicePhase('listening');
           } else {
-            currentInterim += trans;
+            return;
           }
         }
 
-        if (currentFinal) {
-          setTranscript(prev => {
-            const updated = (prev + ' ' + currentFinal).trim();
-            parseVoiceText(updated);
-            return updated;
-          });
+        let interim = '';
+        let finalChunk = '';
+
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const piece = event.results[i][0]?.transcript || '';
+          if (event.results[i].isFinal) {
+            finalChunk += piece + ' ';
+          } else {
+            interim += piece;
+          }
         }
-        setInterimTranscript(currentInterim);
+
+        if (interim.trim()) {
+          setInterimCaption(interim.trim());
+        }
+
+        if (finalChunk.trim()) {
+          setInterimCaption('');
+          void processUtteranceRef.current(finalChunk.trim());
+        }
       };
 
       recognition.onerror = (event: any) => {
-        console.warn('Speech recognition error:', event.error);
-        if (event.error !== 'no-speech') {
-          showToast(`Mic notice: ${event.error}`, 'info');
+        const err = event?.error;
+        if (err === 'not-allowed' || err === 'service-not-allowed') {
+          setIsMuted(true);
+          isMutedRef.current = true;
+          setVoicePhase('muted');
+          return;
         }
-        setIsListening(false);
+        // Transient errors like no-speech or network will trigger onend and auto-restart
       };
 
       recognition.onend = () => {
-        setIsListening(false);
+        recognitionRef.current = null;
+        if (!isOpenRef.current || isMutedRef.current) return;
+        if (isSpeakingRef.current && !allowInterruptRef.current) return;
+
+        restartTimerRef.current = window.setTimeout(() => {
+          if (isOpenRef.current && !isMutedRef.current && (!isSpeakingRef.current || allowInterruptRef.current)) {
+            startRecognition();
+          }
+        }, 180);
       };
 
       recognitionRef.current = recognition;
+      recognition.start();
+    } catch {
+      setVoicePhase(isMutedRef.current ? 'muted' : 'idle');
     }
+  }, [stopRecognition, cancelSpeech]);
 
-    return () => {
-      stopListening();
-    };
-  }, [isOpen, language]);
+  // --- TEXT-TO-SPEECH WITH ECHO PREVENTION ---
+  const speakReply = useCallback(
+    (text: string) => {
+      if (!text.trim() || !isOpenRef.current) return;
+      setAssistantLine(text);
 
-  const startListening = () => {
-    if (recognitionRef.current) {
-      try {
-        setTranscript('');
-        setInterimTranscript('');
-        recognitionRef.current.lang = language;
-        recognitionRef.current.start();
-        setIsListening(true);
-        showToast('Listening... Speak: Weight, Size, Rate', 'info');
-      } catch (err) {
-        console.warn('Failed to start speech recognition:', err);
+      // Stop listening while speaking unless earphone interrupt is explicitly enabled
+      if (!allowInterruptRef.current) {
+        stopRecognition();
       }
-    } else {
-      showToast('Speech API not supported in browser. You can type spoken text below.', 'info');
-    }
-  };
 
-  const stopListening = () => {
-    if (recognitionRef.current && isListening) {
-      try {
-        recognitionRef.current.stop();
-      } catch (e) {
-        // ignore
-      }
-      setIsListening(false);
-    }
-  };
+      cancelSpeech();
 
-  // Regex Voice Parser for Weight, Measurement, and Rate
-  const parseVoiceText = (text: string) => {
-    if (!text || text.trim().length === 0) return;
-
-    const lower = text.toLowerCase();
-
-    // 1. EXTRACT WEIGHT
-    let weightVal: number | null = null;
-    const weightMatch = lower.match(/(?:weight|वेट|வேட்|எடை|kilo|kg|kilogram|weight is)\s*[:=]?\s*(\d+(?:\.\d+)?)/i) ||
-                        lower.match(/(\d+(?:\.\d+)?)\s*(?:kg|kilo|kilograms|kilos|வேட்|எடை|weight)/i);
-    if (weightMatch && weightMatch[1]) {
-      weightVal = parseFloat(weightMatch[1]);
-    } else {
-      const numbers = lower.match(/\b\d+(?:\.\d+)?\b/g);
-      if (numbers && numbers.length > 0) {
-        weightVal = parseFloat(numbers[0]);
-      }
-    }
-
-    if (weightVal !== null && !isNaN(weightVal) && weightVal > 0) {
-      setParsedWeight(weightVal);
-    }
-
-    // 2. EXTRACT MEASUREMENT / SIZE
-    let measurementVal = '';
-    const measMatch = lower.match(/(?:measurement|width|size|dia|inches|inch|cm|அளவு|மெஷர்மென்ட்|size is|measurement is)\s*[:=]?\s*(\d+(?:\.\d+)?\s*(?:inch|cm|")?)/i) ||
-                      lower.match(/(\d+)\s*(?:inch|cm|inches|செமீ|அளவு)/i);
-    if (measMatch && measMatch[1]) {
-      measurementVal = measMatch[1].trim();
-      if (!measurementVal.includes('inch') && !measurementVal.includes('cm') && !measurementVal.includes('"')) {
-        measurementVal += '"';
-      }
-    } else {
-      const commonSizes = ['18', '20', '22', '24', '26', '28', '30', '32', '34', '36', '38', '40', '85', '90', '95', '100'];
-      const words = lower.split(/\s+/);
-      for (const w of words) {
-        const cleanW = w.replace(/[^\d]/g, '');
-        if (commonSizes.includes(cleanW)) {
-          measurementVal = cleanW + '"';
-          break;
+      if (!('speechSynthesis' in window)) {
+        if (!isMutedRef.current) {
+          setVoicePhase('listening');
+          startRecognition();
+        } else {
+          setVoicePhase('muted');
         }
+        return;
       }
-    }
 
-    if (measurementVal) {
-      setParsedMeasurement(measurementVal);
-    }
+      try {
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = languageRef.current;
+        utterance.rate = 1.06;
+        utterance.pitch = 1.0;
 
-    // 3. EXTRACT RATE
-    let rateVal: number | null = null;
-    const rateMatch = lower.match(/(?:rate|price|cost|rupees|rs|ரேட்|விலை|rate is|price is)\s*[:=]?\s*(\d+(?:\.\d+)?)/i) ||
-                      lower.match(/(\d+(?:\.\d+)?)\s*(?:rupees|rs|per kg|விலை|ரேட்)/i);
-    if (rateMatch && rateMatch[1]) {
-      rateVal = parseFloat(rateMatch[1]);
-    } else {
-      const numbers = lower.match(/\b\d+(?:\.\d+)?\b/g);
-      if (numbers && numbers.length > 1) {
-        for (let i = 1; i < numbers.length; i++) {
-          const val = parseFloat(numbers[i]);
-          if (val >= 50 && val <= 1000) {
-            rateVal = val;
-            break;
+        isSpeakingRef.current = true;
+        setVoicePhase('speaking');
+
+        const finishSpeaking = () => {
+          if (speakFallbackTimerRef.current) {
+            window.clearTimeout(speakFallbackTimerRef.current);
+            speakFallbackTimerRef.current = null;
           }
+          if (!isSpeakingRef.current) return;
+          isSpeakingRef.current = false;
+
+          if (!isOpenRef.current) return;
+          if (isMutedRef.current) {
+            setVoicePhase('muted');
+          } else {
+            setVoicePhase('listening');
+            if (!recognitionRef.current) {
+              startRecognition();
+            }
+          }
+        };
+
+        utterance.onend = finishSpeaking;
+        utterance.onerror = finishSpeaking;
+
+        // Safety timer in case mobile WebView/browser drops speechSynthesis onend
+        const estMs = Math.min(9000, Math.max(2200, text.length * 85));
+        speakFallbackTimerRef.current = window.setTimeout(finishSpeaking, estMs);
+
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        isSpeakingRef.current = false;
+        if (!isMutedRef.current) {
+          setVoicePhase('listening');
+          startRecognition();
         }
       }
+    },
+    [stopRecognition, cancelSpeech, startRecognition]
+  );
+
+  // --- SAVE & RESET HANDLERS ---
+  const resetDraftForNext = useCallback(() => {
+    const fresh: AssistantDraft = {
+      customerId: '',
+      customerName: '',
+      weight: null,
+      measurement: '',
+      spokenRateOverride: null,
+      fabricType: formFabricRef.current || 'Fine Fabric',
+      date: formDateRef.current || getTodayLocalDateStr(),
+      isCredit: false
+    };
+    draftRef.current = fresh;
+    setDraft(fresh);
+    askedFieldRef.current = 'customer';
+    setAskedField('customer');
+  }, []);
+
+  const commitSave = useCallback(() => {
+    const current = draftRef.current;
+    const cust = customersRef.current.find(c => c.id === current.customerId) || null;
+    if (!cust || current.weight === null || current.weight <= 0 || !current.measurement.trim()) {
+      const resolved = resolveAssistantRate(
+        cust,
+        current.fabricType,
+        current.measurement,
+        current.spokenRateOverride,
+        ratesRef.current,
+        activeRateRef.current
+      );
+      const { nextField: nf, replyText } = buildShortReply(current, resolved, languageRef.current);
+      askedFieldRef.current = nf;
+      setAskedField(nf);
+      speakReply(replyText);
+      return false;
     }
 
-    if (rateVal !== null && !isNaN(rateVal) && rateVal > 0) {
-      setParsedRate(rateVal);
-    }
+    const resolved = resolveAssistantRate(
+      cust,
+      current.fabricType,
+      current.measurement,
+      current.spokenRateOverride,
+      ratesRef.current,
+      activeRateRef.current
+    );
 
-    // 4. EXTRACT FABRIC TYPE
-    Object.keys(rates).forEach(fType => {
-      if (lower.includes(fType.toLowerCase())) {
-        setParsedFabric(fType);
-      }
+    onSaveVoiceEntryRef.current({
+      customerId: cust.id,
+      fabricType: current.fabricType || 'Fine Fabric',
+      weight: current.weight,
+      measurement: current.measurement.trim(),
+      rate: resolved.rate,
+      date: current.date || getTodayLocalDateStr(),
+      isCredit: current.isCredit,
+      note: 'Voice Assistant Entry'
     });
-  };
 
-  // AI Gemini Voice Parser Fallback
-  const handleAiServerVoiceParse = async () => {
-    if (!transcript.trim()) {
-      showToast('Please speak or type some voice text first.', 'error');
-      return;
-    }
+    setSavedCount(prev => prev + 1);
+    resetDraftForNext();
 
-    setIsAiParsing(true);
-    try {
-      const res = await fetch('/api/parse-voice-entry', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ voiceText: transcript })
+    const savedMsg =
+      languageRef.current === 'ta-IN'
+        ? 'சேவ் ஆச்சு. அடுத்த கஸ்டமர்?'
+        : 'Saved. Next customer?';
+
+    setSessionTranscript(prev => [
+      ...prev,
+      {
+        id: `asst_${Date.now()}`,
+        text: savedMsg,
+        timestamp: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+        kind: 'assistant'
+      }
+    ]);
+
+    speakReply(savedMsg);
+    return true;
+  }, [resetDraftForNext, speakReply]);
+
+  const handleCancelDraft = useCallback(() => {
+    resetDraftForNext();
+    const cancelMsg =
+      languageRef.current === 'ta-IN'
+        ? 'நீக்கப்பட்டது. எந்த கஸ்டமர்?'
+        : 'Cleared. Which customer?';
+    speakReply(cancelMsg);
+  }, [resetDraftForNext, speakReply]);
+
+  // --- CORE TURN PROCESSING (Gemini /api/assistant-turn + Deterministic Local Fallback) ---
+  const processUtterance = useCallback(
+    async (rawUtterance: string) => {
+      const cleaned = rawUtterance.trim();
+      if (!cleaned || !isOpenRef.current) return;
+
+      const timeStr = new Date().toLocaleTimeString('en-IN', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit'
       });
 
-      if (!res.ok) throw new Error('AI parsing failed');
+      // Always capture every sentence in live captions & session transcript (even small talk)
+      setLiveCaptionHistory(prev => [...prev.slice(-14), cleaned]);
 
-      const data = await res.json();
-      if (data.weight) setParsedWeight(data.weight);
-      if (data.measurement) setParsedMeasurement(data.measurement);
-      if (data.rate) setParsedRate(data.rate);
-      if (data.fabricType) setParsedFabric(data.fabricType);
-      if (data.note) setParsedNote(data.note);
+      const entryId = `usr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      setSessionTranscript(prev => [
+        ...prev,
+        { id: entryId, text: cleaned, timestamp: timeStr, kind: 'entry' }
+      ]);
 
-      showToast('AI parsed voice data successfully!', 'success');
-    } catch (err) {
-      console.warn('AI Voice Parse Fallback:', err);
-      parseVoiceText(transcript);
-      showToast('Parsed voice text locally.', 'info');
-    } finally {
-      setIsAiParsing(false);
-    }
-  };
+      // Avoid overlapping async turns
+      if (isProcessingTurnRef.current) return;
+      isProcessingTurnRef.current = true;
+      isThinkingRef.current = true;
+      setVoicePhase('thinking');
 
-  // Text-to-Speech Preview Readout
-  const handleReadoutPreview = () => {
-    const activeCust = customers.find(c => c.id === selectedCustomerId) || selectedCustomer;
-    const clientName = activeCust ? activeCust.name : 'Selected Client';
-    const wt = parsedWeight || 0;
-    const meas = parsedMeasurement || 'Standard';
-    const rt = parsedRate || 0;
-    const tot = Math.round(wt * rt);
+      try {
+        const currentDraft = draftRef.current;
+        const currentAsked = askedFieldRef.current;
+        const allCustomers = customersRef.current;
+        const currentAliases = aliasesRef.current;
 
-    const spokenMessage = `Ledger entry for ${clientName}. ${parsedFabric}. Weight: ${wt} kg. Size: ${meas}. Rate: ${rt} rupees. Total: ${tot} rupees.`;
+        const currentCust = allCustomers.find(c => c.id === currentDraft.customerId) || null;
+        const currentResolvedRate = resolveAssistantRate(
+          currentCust,
+          currentDraft.fabricType,
+          currentDraft.measurement,
+          currentDraft.spokenRateOverride,
+          ratesRef.current,
+          activeRateRef.current
+        );
 
-    if ('speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(spokenMessage);
-      utterance.rate = 0.95;
-      utterance.onstart = () => setIsSpeakingPreview(true);
-      utterance.onend = () => setIsSpeakingPreview(false);
-      utterance.onerror = () => setIsSpeakingPreview(false);
-      window.speechSynthesis.speak(utterance);
+        // Local parse is always computed for instant reliability & guardrail validation
+        const localParsed = parseAssistantTurnLocal(
+          cleaned,
+          currentDraft,
+          currentAsked,
+          allCustomers,
+          currentAliases
+        );
+
+        let finalParsed: AssistantTurnResult = localParsed;
+
+        // Call Gemini /api/assistant-turn unless it's a pure instant save/cancel keyword
+        const isPureSimpleCommand =
+          localParsed.intent === 'confirm_save' || localParsed.intent === 'cancel';
+
+        if (!isPureSimpleCommand) {
+          try {
+            const controller = new AbortController();
+            const timeoutId = window.setTimeout(() => controller.abort(), 4500);
+
+            const res = await fetch('/api/assistant-turn', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal: controller.signal,
+              body: JSON.stringify({
+                utterance: cleaned,
+                language: languageRef.current,
+                askedField: currentAsked,
+                defaultFabric: currentDraft.fabricType,
+                rates: ratesRef.current,
+                currentDraft: {
+                  customerId: currentDraft.customerId || null,
+                  customerName: currentDraft.customerName || null,
+                  weight: currentDraft.weight,
+                  measurement: currentDraft.measurement,
+                  rate: currentDraft.spokenRateOverride,
+                  defaultRate: currentResolvedRate.rate,
+                  date: currentDraft.date,
+                  isCredit: currentDraft.isCredit,
+                  fabricType: currentDraft.fabricType
+                },
+                customers: allCustomers.map(c => ({
+                  id: c.id,
+                  name: c.name,
+                  aliases: currentAliases[c.id] || []
+                }))
+              })
+            });
+
+            window.clearTimeout(timeoutId);
+
+            if (res.ok) {
+              const ct = res.headers.get('content-type') || '';
+              if (ct.includes('application/json')) {
+                const payload = await res.json();
+                if (!payload.fallback && payload.result) {
+                  const aiRes = payload.result as AssistantTurnResult;
+                  // Validate customer ID from Gemini against actual customers list
+                  if (aiRes.matchedCustomerId && !allCustomers.some(c => c.id === aiRes.matchedCustomerId)) {
+                    const localCustRetry = matchCustomerInText(
+                      aiRes.spokenCustomerText || cleaned,
+                      allCustomers,
+                      currentAliases
+                    );
+                    aiRes.matchedCustomerId = localCustRetry?.customer.id;
+                  }
+                  finalParsed = aiRes;
+                }
+              }
+            }
+          } catch {
+            // Network/timeout error -> seamlessly fall back to localParsed
+            finalParsed = localParsed;
+          }
+        }
+
+        // Guardrail: If Gemini missed an obvious local customer match or number while marking chatter, prefer localParsed
+        if (finalParsed.isChatter && !localParsed.isChatter) {
+          finalParsed = localParsed;
+        }
+
+        // Update transcript item kind
+        const resolvedKind: TranscriptItem['kind'] =
+          finalParsed.isChatter || finalParsed.intent === 'chatter'
+            ? 'chatter'
+            : finalParsed.intent === 'confirm_save' || finalParsed.intent === 'cancel'
+              ? 'command'
+              : 'entry';
+
+        setSessionTranscript(prev =>
+          prev.map(item => (item.id === entryId ? { ...item, kind: resolvedKind } : item))
+        );
+
+        isThinkingRef.current = false;
+
+        // 1. SMALL TALK / CHATTER -> Ignore silently (no state change, no voice reply!)
+        if (finalParsed.isChatter || finalParsed.intent === 'chatter') {
+          setVoicePhase(isMutedRef.current ? 'muted' : 'listening');
+          return;
+        }
+
+        // 2. CANCEL -> Discard current draft
+        if (finalParsed.intent === 'cancel') {
+          handleCancelDraft();
+          return;
+        }
+
+        // 3. CONFIRM SAVE -> Save only when user explicitly confirms
+        if (finalParsed.intent === 'confirm_save') {
+          commitSave();
+          return;
+        }
+
+        // 4. ENTRY UPDATE / CORRECTION -> Merge only updated fields
+        const nextDraft: AssistantDraft = { ...currentDraft };
+
+        if (finalParsed.matchedCustomerId) {
+          const foundCust = allCustomers.find(c => c.id === finalParsed.matchedCustomerId);
+          if (foundCust) {
+            const switchingCustomer = Boolean(
+              currentDraft.customerId && currentDraft.customerId !== foundCust.id
+            );
+            nextDraft.customerId = foundCust.id;
+            nextDraft.customerName = foundCust.name;
+
+            // If switching to a new customer without specifying a rate, reset previous custom override
+            if (switchingCustomer && finalParsed.rate === undefined) {
+              nextDraft.spokenRateOverride = null;
+            }
+
+            // Learn spoken alias automatically if different from canonical customer name
+            if (finalParsed.spokenCustomerText) {
+              const updatedAliases = learnCustomerAlias(
+                aliasesRef.current,
+                foundCust.id,
+                finalParsed.spokenCustomerText,
+                foundCust.name
+              );
+              if (updatedAliases !== aliasesRef.current) {
+                aliasesRef.current = updatedAliases;
+                setAliases(updatedAliases);
+              }
+            }
+          }
+        }
+
+        if (typeof finalParsed.weight === 'number' && finalParsed.weight > 0) {
+          nextDraft.weight = Number(finalParsed.weight.toFixed(2));
+        }
+
+        if (typeof finalParsed.measurement === 'string' && finalParsed.measurement.trim()) {
+          nextDraft.measurement = finalParsed.measurement.trim();
+        }
+
+        if (typeof finalParsed.rate === 'number' && finalParsed.rate > 0) {
+          nextDraft.spokenRateOverride = finalParsed.rate;
+        }
+
+        if (typeof finalParsed.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(finalParsed.date)) {
+          nextDraft.date = finalParsed.date;
+        }
+
+        if (typeof finalParsed.isCredit === 'boolean') {
+          nextDraft.isCredit = finalParsed.isCredit;
+        }
+
+        if (typeof finalParsed.fabricType === 'string' && finalParsed.fabricType.trim()) {
+          nextDraft.fabricType = finalParsed.fabricType.trim();
+        }
+
+        draftRef.current = nextDraft;
+        setDraft(nextDraft);
+
+        const nextCust = allCustomers.find(c => c.id === nextDraft.customerId) || null;
+        const nextResolvedRate = resolveAssistantRate(
+          nextCust,
+          nextDraft.fabricType,
+          nextDraft.measurement,
+          nextDraft.spokenRateOverride,
+          ratesRef.current,
+          activeRateRef.current
+        );
+
+        const { nextField: computedNextField, replyText } = buildShortReply(
+          nextDraft,
+          nextResolvedRate,
+          languageRef.current
+        );
+
+        askedFieldRef.current = computedNextField;
+        setAskedField(computedNextField);
+
+        setSessionTranscript(prev => [
+          ...prev,
+          {
+            id: `asst_${Date.now()}`,
+            text: replyText,
+            timestamp: new Date().toLocaleTimeString('en-IN', {
+              hour: '2-digit',
+              minute: '2-digit',
+              second: '2-digit'
+            }),
+            kind: 'assistant'
+          }
+        ]);
+
+        speakReply(replyText);
+      } finally {
+        isThinkingRef.current = false;
+        isProcessingTurnRef.current = false;
+      }
+    },
+    [commitSave, handleCancelDraft, speakReply]
+  );
+
+  useEffect(() => {
+    processUtteranceRef.current = processUtterance;
+  }, [processUtterance]);
+
+  // --- OPEN / CLOSE LIFECYCLE ---
+  useEffect(() => {
+    if (isOpen) {
+      setShowHistory(false);
+      setShowSettings(false);
+      setIsMuted(false);
+      isMutedRef.current = false;
+      setSessionTranscript([]);
+      setLiveCaptionHistory([]);
+      setInterimCaption('');
+      setTypedInput('');
+      setSavedCount(0);
+
+      const initialCustomerId = selectedCustomer?.id || '';
+      const initialCustomerName = selectedCustomer?.name || '';
+      const initialDraft: AssistantDraft = {
+        customerId: initialCustomerId,
+        customerName: initialCustomerName,
+        weight: null,
+        measurement: '',
+        spokenRateOverride: null,
+        fabricType: formFabric || 'Fine Fabric',
+        date: formDate || getTodayLocalDateStr(),
+        isCredit: false
+      };
+
+      draftRef.current = initialDraft;
+      setDraft(initialDraft);
+
+      const initialField: AssistantField = initialCustomerId ? 'weight' : 'customer';
+      askedFieldRef.current = initialField;
+      setAskedField(initialField);
+
+      // On open: speak "Which customer?" unless a customer was already named
+      if (!initialCustomerId) {
+        const prompt = languageRef.current === 'ta-IN' ? 'எந்த கஸ்டமர்?' : 'Which customer?';
+        setAssistantLine(prompt);
+        const timer = window.setTimeout(() => {
+          if (isOpenRef.current) {
+            speakReply(prompt);
+          }
+        }, 160);
+        return () => window.clearTimeout(timer);
+      } else {
+        setAssistantLine(
+          languageRef.current === 'ta-IN' ? 'எடை எவ்வளவு?' : 'Weight?'
+        );
+        const timer = window.setTimeout(() => {
+          if (isOpenRef.current && !isMutedRef.current) {
+            setVoicePhase('listening');
+            startRecognition();
+          }
+        }, 160);
+        return () => window.clearTimeout(timer);
+      }
     } else {
-      showToast(spokenMessage, 'info');
+      stopRecognition();
+      cancelSpeech();
+      setVoicePhase('idle');
+    }
+  }, [isOpen]); // intentionally only runs on open/close transitions
+
+  // Cleanup on unmount
+  useEffect(() => {
+    return () => {
+      stopRecognition();
+      cancelSpeech();
+      releaseWakeLock();
+    };
+  }, [stopRecognition, cancelSpeech, releaseWakeLock]);
+
+  // Restart recognition cleanly when language changes while open & unmuted
+  const handleToggleLanguage = () => {
+    const nextLang: 'en-IN' | 'ta-IN' = language === 'en-IN' ? 'ta-IN' : 'en-IN';
+    setLanguage(nextLang);
+    languageRef.current = nextLang;
+    if (!isMutedRef.current && !isSpeakingRef.current) {
+      stopRecognition();
+      window.setTimeout(() => startRecognition(), 120);
     }
   };
 
-  // Final Save Action
-  const handleConfirmSave = () => {
-    if (!selectedCustomerId) {
-      showToast('Please select a client.', 'error');
-      return;
+  const handleToggleMute = () => {
+    const nextMuted = !isMuted;
+    setIsMuted(nextMuted);
+    isMutedRef.current = nextMuted;
+    if (nextMuted) {
+      stopRecognition();
+      if (!isSpeakingRef.current) {
+        setVoicePhase('muted');
+      }
+    } else {
+      if (!isSpeakingRef.current) {
+        setVoicePhase('listening');
+        startRecognition();
+      }
     }
+  };
 
-    if (!parsedWeight || parsedWeight <= 0) {
-      showToast('Weight is required.', 'error');
-      return;
+  const handleToggleInterrupt = () => {
+    const next = !allowInterrupt;
+    setAllowInterrupt(next);
+    allowInterruptRef.current = next;
+    try {
+      localStorage.setItem(INTERRUPT_SETTING_KEY, String(next));
+    } catch {
+      // ignore
     }
+    showToast(
+      next
+        ? 'Earphone interrupt enabled — mic stays active during replies'
+        : 'Echo guard enabled — mic pauses during replies',
+      'info'
+    );
+  };
 
-    const finalRate = parsedRate && parsedRate > 0 ? parsedRate : 180;
-
-    onSaveVoiceEntry({
-      customerId: selectedCustomerId,
-      fabricType: parsedFabric,
-      weight: parsedWeight,
-      measurement: parsedMeasurement,
-      rate: finalRate,
-      note: parsedNote
+  const handleToggleCredit = () => {
+    setDraft(prev => {
+      const updated = { ...prev, isCredit: !prev.isCredit };
+      draftRef.current = updated;
+      return updated;
     });
+  };
 
+  const handleTypedSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = typedInput.trim();
+    if (!text) return;
+    setTypedInput('');
+    // Interrupt ongoing TTS if user types and submits
+    if (isSpeakingRef.current) {
+      cancelSpeech();
+    }
+    void processUtterance(text);
+  };
+
+  const handleCloseModal = () => {
+    stopRecognition();
+    cancelSpeech();
+    releaseWakeLock();
     onClose();
   };
 
-  const activeCustomer = customers.find(c => c.id === selectedCustomerId) || selectedCustomer;
-  const currentTotalAmount = parsedWeight && parsedRate ? parsedWeight * parsedRate : 0;
-
   if (!isOpen) return null;
 
+  // Compute live caption split: earlier sentences vs latest sentence (lighter style)
+  const latestFinalSentence =
+    interimCaption
+      ? interimCaption
+      : liveCaptionHistory.length > 0
+        ? liveCaptionHistory[liveCaptionHistory.length - 1]
+        : '';
+  const earlierSentences =
+    interimCaption
+      ? liveCaptionHistory.join(' · ')
+      : liveCaptionHistory.length > 1
+        ? liveCaptionHistory.slice(0, -1).join(' · ')
+        : '';
+
+  const statusLabel =
+    voicePhase === 'speaking'
+      ? 'Speaking'
+      : voicePhase === 'thinking'
+        ? 'Thinking'
+        : voicePhase === 'muted'
+          ? 'Muted'
+          : voicePhase === 'listening'
+            ? 'Listening'
+            : 'Idle';
+
+  const formattedDate = formatDateShortLabel(draft.date || getTodayLocalDateStr());
+  const totalAliasesLearned = Object.values(aliases).reduce((sum, list) => sum + list.length, 0);
+
   return (
-    <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-md overflow-y-auto">
-        <motion.div
-          initial={{ opacity: 0, scale: 0.95, y: 8 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.95, y: 8 }}
-          className="relative w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl overflow-hidden my-auto"
+    <div
+      className="fixed inset-0 z-[260] h-[100dvh] w-full flex flex-col overflow-hidden bg-[#fcfbf7] dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === 'Escape') {
+          if (showHistory) setShowHistory(false);
+          else if (showSettings) setShowSettings(false);
+          else handleCloseModal();
+        }
+      }}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Voice Assistant Mode"
+    >
+      {/* ===================== TOP 1/3: ANIMATED BUBBLE + CUSTOMER NAME + STATUS ===================== */}
+      <div className="h-[34dvh] shrink-0 relative flex flex-col items-center justify-between px-4 pt-2 pb-1.5">
+        {/* Quiet top-corner icon triggers */}
+        <div className="w-full max-w-2xl flex items-center justify-between z-10">
+          <button
+            type="button"
+            onClick={() => {
+              setShowSettings(false);
+              setShowHistory(true);
+            }}
+            className="min-h-[44px] min-w-[44px] rounded-2xl flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-emerald-950/5 dark:hover:bg-slate-800/80 active:scale-95 transition-all relative cursor-pointer"
+            title="Session Transcript History"
+            aria-label="Session Transcript History"
+          >
+            <History size={20} />
+            {sessionTranscript.length > 0 && (
+              <span className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-emerald-600 dark:bg-emerald-400" />
+            )}
+          </button>
+
+          {savedCount > 0 && (
+            <span className="text-[11px] font-mono font-bold text-emerald-700 dark:text-emerald-400 tracking-wide">
+              {savedCount} saved
+            </span>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowHistory(false);
+              setShowSettings(prev => !prev);
+            }}
+            className={`min-h-[44px] min-w-[44px] rounded-2xl flex items-center justify-center active:scale-95 transition-all cursor-pointer ${
+              allowInterrupt
+                ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-500/10'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-emerald-950/5 dark:hover:bg-slate-800/80'
+            }`}
+            title="Earphone Interrupt Setting"
+            aria-label="Earphone Interrupt Setting"
+          >
+            <Headphones size={20} />
+          </button>
+        </div>
+
+        {/* Pure CSS / SVG Animated Voice Bubble */}
+        <button
+          type="button"
+          onClick={handleToggleMute}
+          aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}
+          className="relative flex items-center justify-center w-24 h-24 sm:w-28 sm:h-28 focus:outline-none cursor-pointer my-auto"
         >
-          {/* SLEEK COMPACT HEADER */}
-          <div className="px-4 py-3 bg-gradient-to-r from-indigo-900 via-slate-900 to-indigo-950 text-white flex items-center justify-between border-b border-indigo-500/20">
+          {/* Soft Ripples during Listening */}
+          {voicePhase === 'listening' && (
+            <>
+              <span className="assistant-ripple-1 absolute inset-0 rounded-full border-2 border-emerald-500/40 dark:border-emerald-400/35 pointer-events-none" />
+              <span className="assistant-ripple-2 absolute inset-0 rounded-full border-2 border-emerald-500/30 dark:border-emerald-400/25 pointer-events-none" />
+              <span className="assistant-ripple-3 absolute inset-0 rounded-full border border-emerald-500/20 dark:border-emerald-400/20 pointer-events-none" />
+            </>
+          )}
+
+          {/* Speaking Pulse Halo */}
+          {voicePhase === 'speaking' && (
+            <span className="assistant-orb-speaking absolute -inset-2 rounded-full bg-emerald-500/18 dark:bg-emerald-400/20 pointer-events-none" />
+          )}
+
+          {/* Pure SVG Voice Orb */}
+          <svg
+            viewBox="0 0 120 120"
+            className={`w-20 h-20 sm:w-24 sm:h-24 drop-shadow-lg transition-opacity ${
+              voicePhase === 'speaking'
+                ? 'assistant-orb-speaking'
+                : voicePhase === 'thinking'
+                  ? 'assistant-orb-thinking'
+                  : voicePhase === 'listening'
+                    ? 'assistant-orb-listening'
+                    : voicePhase === 'muted'
+                      ? 'opacity-55'
+                      : 'assistant-orb-idle'
+            }`}
+            aria-hidden="true"
+          >
+            <defs>
+              <radialGradient id="kathirOrbGrad" cx="35%" cy="30%" r="70%">
+                <stop
+                  offset="0%"
+                  stopColor={
+                    voicePhase === 'muted'
+                      ? '#94a3b8'
+                      : voicePhase === 'thinking'
+                        ? '#818cf8'
+                        : voicePhase === 'speaking'
+                          ? '#34d399'
+                          : '#10b981'
+                  }
+                />
+                <stop
+                  offset="55%"
+                  stopColor={
+                    voicePhase === 'muted'
+                      ? '#64748b'
+                      : voicePhase === 'thinking'
+                        ? '#4f46e5'
+                        : '#0B5F30'
+                  }
+                />
+                <stop
+                  offset="100%"
+                  stopColor={
+                    voicePhase === 'muted'
+                      ? '#334155'
+                      : voicePhase === 'thinking'
+                        ? '#312e81'
+                        : '#064e3b'
+                  }
+                />
+              </radialGradient>
+              <linearGradient id="kathirShimmerArc" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity="0.9" />
+                <stop offset="50%" stopColor="#a7f3d0" stopOpacity="0.2" />
+                <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+              </linearGradient>
+            </defs>
+
+            {/* Core Sphere */}
+            <circle cx="60" cy="60" r="46" fill="url(#kathirOrbGrad)" />
+
+            {/* Soft Glass Highlight */}
+            <ellipse cx="47" cy="43" rx="18" ry="11" fill="#ffffff" fillOpacity="0.22" transform="rotate(-24 47 43)" />
+
+            {/* Thinking Shimmer Ring */}
+            {voicePhase === 'thinking' && (
+              <circle
+                cx="60"
+                cy="60"
+                r="52"
+                fill="none"
+                stroke="url(#kathirShimmerArc)"
+                strokeWidth="4"
+                strokeLinecap="round"
+                strokeDasharray="90 240"
+              />
+            )}
+
+            {/* Speaking Inner Sound Bars */}
+            {voicePhase === 'speaking' && (
+              <g fill="#ffffff" fillOpacity="0.92">
+                <rect x="44" y="51" width="5" height="18" rx="2.5" />
+                <rect x="53" y="42" width="5" height="36" rx="2.5" />
+                <rect x="62" y="46" width="5" height="28" rx="2.5" />
+                <rect x="71" y="53" width="5" height="14" rx="2.5" />
+              </g>
+            )}
+
+            {/* Muted Slash Indicator */}
+            {voicePhase === 'muted' && (
+              <line
+                x1="44"
+                y1="44"
+                x2="76"
+                y2="76"
+                stroke="#ffffff"
+                strokeWidth="4"
+                strokeLinecap="round"
+                strokeOpacity="0.85"
+              />
+            )}
+          </svg>
+        </button>
+
+        {/* Customer Name (Large) + Single Small Status Line */}
+        <div className="w-full max-w-2xl text-center px-2">
+          <h2
+            className={`text-2xl sm:text-3xl font-black tracking-tight truncate leading-tight transition-colors ${
+              draft.customerName
+                ? 'text-slate-900 dark:text-white'
+                : nextField === 'customer'
+                  ? 'text-[#0B5F30] dark:text-emerald-400'
+                  : 'text-slate-400 dark:text-slate-500'
+            }`}
+          >
+            {draft.customerName || (language === 'ta-IN' ? 'எந்த கஸ்டமர்?' : 'Which customer?')}
+          </h2>
+
+          <p className="text-xs font-bold uppercase tracking-[0.18em] text-slate-500 dark:text-slate-400 mt-0.5">
+            {statusLabel}
+          </p>
+        </div>
+      </div>
+
+      {/* ===================== ONE LINE OF LIVE CAPTIONS ===================== */}
+      <div className="shrink-0 w-full max-w-2xl mx-auto px-4 py-1.5 border-y border-emerald-800/10 dark:border-slate-800/80 bg-white/60 dark:bg-slate-900/50">
+        <div
+          className="flex items-center justify-end overflow-hidden whitespace-nowrap text-xs sm:text-sm h-5"
+          aria-live="polite"
+        >
+          {earlierSentences || latestFinalSentence ? (
+            <span className="truncate">
+              {earlierSentences && (
+                <span className="text-slate-600 dark:text-slate-400 font-medium">
+                  {earlierSentences}{' '}
+                </span>
+              )}
+              <span className="text-slate-400 dark:text-slate-500 font-normal">
+                {latestFinalSentence}
+              </span>
+            </span>
+          ) : (
+            <span className="text-slate-400 dark:text-slate-500 font-normal truncate mx-auto">
+              {assistantLine || (language === 'ta-IN' ? 'பேசுங்கள்…' : 'Speak or type an entry…')}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* ===================== BOTTOM 2/3: LEDGER ENTRY CARD + TYPED INPUT + CONTROLS ===================== */}
+      <div className="flex-1 min-h-0 w-full max-w-2xl mx-auto px-4 pt-2.5 pb-3 flex flex-col justify-between gap-2.5 overflow-hidden">
+        {/* Cutting Entry Display Card (styled identically to ledger cutting cards) */}
+        <div
+          className={`flex-1 min-h-0 rounded-3xl border-2 px-4 py-3 sm:px-6 sm:py-4 flex flex-col justify-between shadow-sm transition-colors ${
+            draft.isCredit
+              ? 'border-rose-500/75 bg-rose-50/70 dark:bg-rose-950/30'
+              : 'border-emerald-700/35 dark:border-emerald-800/70 bg-white dark:bg-slate-900'
+          }`}
+        >
+          {/* Card Row 1: Date & Credit / Fabric indicator */}
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-200 font-mono tabular-nums">
+              {formattedDate}
+            </span>
             <div className="flex items-center gap-2">
-              <div className="p-1.5 bg-indigo-500/20 border border-indigo-400/30 rounded-xl text-indigo-300">
-                <Mic size={18} className={isListening ? 'animate-pulse text-indigo-400' : ''} />
-              </div>
-              <div>
-                <h3 className="text-sm font-black uppercase tracking-tight text-white flex items-center gap-1.5">
-                  Voice Entry
-                  <span className="px-1.5 py-0.2 bg-indigo-500/30 text-indigo-200 text-[8px] font-black uppercase rounded-full border border-indigo-400/30">
-                    Smart
+              <span className="text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+                {draft.fabricType}
+              </span>
+              {draft.isCredit && (
+                <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black uppercase tracking-wider">
+                  CREDIT
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="border-t border-dashed border-emerald-800/20 dark:border-emerald-500/20" />
+
+          {/* Card Row 2: Big Weight */}
+          <div
+            className={`rounded-2xl px-3 py-2 text-center transition-all ${
+              nextField === 'weight'
+                ? 'bg-emerald-50/90 dark:bg-emerald-950/50 ring-2 ring-[#0B5F30] dark:ring-emerald-400'
+                : ''
+            }`}
+          >
+            <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400 dark:text-slate-500">
+              Weight
+            </div>
+            <div className="text-4xl sm:text-5xl font-black font-mono tabular-nums leading-none mt-1 text-slate-900 dark:text-white">
+              {draft.weight !== null ? (
+                <>
+                  {Number.isInteger(draft.weight) ? draft.weight : draft.weight.toFixed(1)}
+                  <span className="text-lg sm:text-xl font-bold text-slate-500 dark:text-slate-400 ml-1">
+                    kg
                   </span>
-                </h3>
+                </>
+              ) : (
+                <span className="text-slate-300 dark:text-slate-700">-- kg</span>
+              )}
+            </div>
+          </div>
+
+          <div className="border-t border-dashed border-emerald-800/20 dark:border-emerald-500/20" />
+
+          {/* Card Row 3: Measurement & Rate */}
+          <div className="grid grid-cols-2 gap-3">
+            {/* Measurement */}
+            <div
+              className={`rounded-2xl px-3 py-2 text-center transition-all ${
+                nextField === 'measurement'
+                  ? 'bg-emerald-50/90 dark:bg-emerald-950/50 ring-2 ring-[#0B5F30] dark:ring-emerald-400'
+                  : 'bg-slate-50/70 dark:bg-slate-800/40'
+              }`}
+            >
+              <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400 dark:text-slate-500">
+                Size
+              </div>
+              <div className="text-xl sm:text-2xl font-black font-mono tabular-nums mt-0.5 text-slate-900 dark:text-slate-100 truncate">
+                {draft.measurement ? (
+                  draft.measurement
+                ) : (
+                  <span className="text-slate-300 dark:text-slate-600">--</span>
+                )}
               </div>
             </div>
 
-            {/* ACTION ICONS (LANGUAGE / HELP / CLOSE) */}
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => setLanguage(prev => prev === 'en-IN' ? 'ta-IN' : 'en-IN')}
-                className="px-2 py-1 bg-white/10 hover:bg-white/20 rounded-lg text-[10px] font-black text-indigo-200 transition-colors flex items-center gap-1 cursor-pointer"
-                title="Toggle Language"
-              >
-                <Globe size={11} />
-                <span>{language === 'en-IN' ? 'EN' : 'தமிழ்'}</span>
-              </button>
+            {/* Rate */}
+            <div
+              className={`rounded-2xl px-3 py-2 text-center transition-all ${
+                nextField === 'rate'
+                  ? 'bg-emerald-50/90 dark:bg-emerald-950/50 ring-2 ring-[#0B5F30] dark:ring-emerald-400'
+                  : 'bg-slate-50/70 dark:bg-slate-800/40'
+              }`}
+            >
+              <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400 dark:text-slate-500">
+                Rate {resolvedRate.isDefault ? '· Default' : '· Custom'}
+              </div>
+              <div className="text-xl sm:text-2xl font-black font-mono tabular-nums mt-0.5 text-[#0B5F30] dark:text-emerald-400">
+                ₹{resolvedRate.rate}
+                <span className="text-xs font-bold text-slate-500 dark:text-slate-400">/kg</span>
+              </div>
+            </div>
+          </div>
 
-              <button
-                type="button"
-                onClick={() => setShowHelp(prev => !prev)}
-                className={`p-1.5 rounded-lg text-indigo-200/80 hover:text-white transition-colors cursor-pointer ${showHelp ? 'bg-indigo-600 text-white' : 'hover:bg-white/10'}`}
-                title="Voice Sequence Guide"
-              >
-                <HelpCircle size={16} />
-              </button>
+          <div className="border-t border-dashed border-emerald-800/20 dark:border-emerald-500/20" />
 
+          {/* Card Row 4: Total */}
+          <div
+            className={`rounded-2xl px-3 py-2 flex items-center justify-between transition-all ${
+              nextField === 'confirm'
+                ? 'bg-emerald-50/95 dark:bg-emerald-950/60 ring-2 ring-[#0B5F30] dark:ring-emerald-400'
+                : ''
+            }`}
+          >
+            <div>
+              <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400 dark:text-slate-500">
+                Total Amount
+              </div>
+              {assistantLine && (
+                <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 truncate max-w-[180px] sm:max-w-[320px]">
+                  {assistantLine}
+                </div>
+              )}
+            </div>
+            <div className="text-2xl sm:text-3xl font-black font-mono tabular-nums text-slate-900 dark:text-white">
+              ₹{totalAmount.toLocaleString('en-IN')}
+            </div>
+          </div>
+        </div>
+
+        {/* Compact 1-Line Typed Input (works identically to voice) */}
+        <form onSubmit={handleTypedSubmit} className="shrink-0 flex items-center gap-2">
+          <input
+            type="text"
+            value={typedInput}
+            onChange={(e) => setTypedInput(e.target.value)}
+            enterKeyHint="send"
+            placeholder={
+              language === 'ta-IN'
+                ? 'டைப் செய்க: Murugan 10 கிலோ 3.2'
+                : 'Type e.g. Murugan 10 kilo 3.2 · rate 20 · save'
+            }
+            className="flex-1 min-h-[44px] px-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-[#0B5F30] dark:focus:border-emerald-500"
+          />
+          <button
+            type="submit"
+            disabled={!typedInput.trim()}
+            aria-label="Send input"
+            className="min-h-[44px] min-w-[44px] rounded-2xl bg-slate-900 dark:bg-emerald-600 text-white flex items-center justify-center disabled:opacity-35 active:scale-95 transition-all cursor-pointer"
+          >
+            <Send size={17} />
+          </button>
+        </form>
+
+        {/* Bottom Action Bar (Thumb Zone, >= 44px touch targets) */}
+        <div className="shrink-0 space-y-2 pb-[env(safe-area-inset-bottom)]">
+          {/* Primary Row: Save & Cancel */}
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={handleCancelDraft}
+              className="min-h-[46px] rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-bold text-sm flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all cursor-pointer"
+            >
+              <RotateCcw size={16} />
+              <span>Cancel</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => commitSave()}
+              disabled={!isReadyToSave}
+              className="min-h-[46px] rounded-2xl bg-[#0B5F30] hover:bg-emerald-800 disabled:opacity-40 text-white font-black text-sm flex items-center justify-center gap-1.5 shadow-md active:scale-[0.98] transition-all cursor-pointer"
+            >
+              <Check size={18} />
+              <span>Save</span>
+            </button>
+          </div>
+
+          {/* Secondary Row: Mute Mic, EN / தமிழ், Paid / Credit, Close */}
+          <div className="grid grid-cols-4 gap-2">
+            <button
+              type="button"
+              onClick={handleToggleMute}
+              className={`min-h-[44px] rounded-2xl border text-xs font-bold flex items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer ${
+                isMuted
+                  ? 'border-rose-500/60 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
+                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+              }`}
+              aria-label={isMuted ? 'Unmute mic' : 'Mute mic'}
+            >
+              {isMuted ? <MicOff size={16} /> : <Mic size={16} />}
+              <span>{isMuted ? 'Muted' : 'Mic'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleLanguage}
+              className="min-h-[44px] rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 text-xs font-black flex items-center justify-center active:scale-95 transition-all cursor-pointer"
+              aria-label="Switch language between English and Tamil"
+            >
+              {language === 'en-IN' ? 'EN' : 'தமிழ்'}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleCredit}
+              className={`min-h-[44px] rounded-2xl border text-xs font-black flex items-center justify-center active:scale-95 transition-all cursor-pointer ${
+                draft.isCredit
+                  ? 'border-rose-600 bg-rose-600 text-white'
+                  : 'border-emerald-700/35 bg-emerald-50/70 dark:bg-emerald-950/40 text-[#0B5F30] dark:text-emerald-300'
+              }`}
+              aria-label="Toggle Paid or Credit"
+            >
+              {draft.isCredit ? 'Credit' : 'Paid'}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleCloseModal}
+              className="min-h-[44px] rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 text-xs font-bold flex items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer"
+              aria-label="Close Assistant Mode"
+            >
+              <X size={16} />
+              <span>Close</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* ===================== EARPHONES INTERRUPT POPOVER ===================== */}
+      {showSettings && (
+        <div
+          className="fixed inset-0 z-30 bg-black/40 backdrop-blur-xs flex items-start justify-end p-4 pt-16"
+          onClick={() => setShowSettings(false)}
+        >
+          <div
+            className="w-full max-w-xs rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-4 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-black text-slate-900 dark:text-white">
+                Voice Settings
+              </span>
               <button
                 type="button"
-                onClick={onClose}
-                className="p-1.5 text-indigo-200/60 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer"
+                onClick={() => setShowSettings(false)}
+                className="min-h-[36px] min-w-[36px] rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
               >
                 <X size={16} />
               </button>
             </div>
-          </div>
 
-          <div className="p-4 space-y-3 max-h-[82vh] overflow-y-auto">
-            {/* COLLAPSIBLE SPOKEN SEQUENCE GUIDE */}
-            <AnimatePresence>
-              {showHelp && (
-                <motion.div
-                  initial={{ height: 0, opacity: 0 }}
-                  animate={{ height: 'auto', opacity: 1 }}
-                  exit={{ height: 0, opacity: 0 }}
-                  className="overflow-hidden"
-                >
-                  <div className="p-3 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-900/50 rounded-2xl space-y-1.5 text-xs">
-                    <div className="font-black uppercase text-[10px] text-indigo-900 dark:text-indigo-300 flex items-center justify-between">
-                      <span>How to speak voice entry:</span>
-                      <span className="text-indigo-500 font-bold">Say in any sequence!</span>
-                    </div>
-                    <div className="grid grid-cols-3 gap-1.5 text-[10px] text-center font-mono">
-                      <div className="p-1.5 bg-white dark:bg-slate-800 rounded-xl border border-indigo-100 dark:border-indigo-900">
-                        <span className="text-indigo-600 font-bold block">1. Weight</span>
-                        <span className="text-slate-500">"15.4 kg"</span>
-                      </div>
-                      <div className="p-1.5 bg-white dark:bg-slate-800 rounded-xl border border-indigo-100 dark:border-indigo-900">
-                        <span className="text-indigo-600 font-bold block">2. Size</span>
-                        <span className="text-slate-500">"24 inch"</span>
-                      </div>
-                      <div className="p-1.5 bg-white dark:bg-slate-800 rounded-xl border border-indigo-100 dark:border-indigo-900">
-                        <span className="text-indigo-600 font-bold block">3. Rate</span>
-                        <span className="text-slate-500">"Rate 180"</span>
-                      </div>
-                    </div>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-
-            {/* COMPACT TOP BAR: CLIENT + FABRIC SELECTOR */}
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="text-[9px] font-black uppercase text-slate-400 block mb-0.5 flex items-center gap-1">
-                  <User size={10} className="text-indigo-500" />
-                  <span>Client Ledger:</span>
-                </label>
-                <select
-                  value={selectedCustomerId}
-                  onChange={(e) => setSelectedCustomerId(e.target.value)}
-                  className="w-full p-2 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-900 dark:text-white outline-none"
-                >
-                  {customers.map(c => (
-                    <option key={c.id} value={c.id}>{c.name}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="text-[9px] font-black uppercase text-slate-400 block mb-0.5">
-                  Fabric Type:
-                </label>
-                <select
-                  value={parsedFabric}
-                  onChange={(e) => setParsedFabric(e.target.value)}
-                  className="w-full p-2 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-900 dark:text-white outline-none"
-                >
-                  {Object.keys(rates).map(ft => (
-                    <option key={ft} value={ft}>{ft}</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* COMPACT MIC & REAL-TIME SPEECH BAR */}
-            <div className="p-3 bg-slate-900 text-white rounded-2xl border border-slate-800 flex items-center gap-3">
-              <button
-                type="button"
-                onClick={isListening ? stopListening : startListening}
-                className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 shadow-lg transition-all cursor-pointer ${
-                  isListening
-                    ? 'bg-rose-600 text-white ring-4 ring-rose-500/30 animate-pulse'
-                    : 'bg-indigo-600 hover:bg-indigo-500 text-white'
-                }`}
-              >
-                {isListening ? <MicOff size={20} /> : <Mic size={20} />}
-              </button>
-
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center justify-between text-[9px] uppercase font-black tracking-wider text-slate-400">
-                  <span>{isListening ? '🎙️ Listening...' : 'Click Mic & Speak'}</span>
-                  <button
-                    type="button"
-                    onClick={() => setShowTranscriptInput(prev => !prev)}
-                    className="text-indigo-400 hover:underline flex items-center gap-0.5 cursor-pointer"
-                  >
-                    <span>{showTranscriptInput ? 'Hide Text' : 'Edit Spoken'}</span>
-                  </button>
-                </div>
-                <div className="text-xs font-mono text-indigo-300 truncate mt-0.5">
-                  {transcript || interimTranscript || <span className="text-slate-500 italic">"Weight 15.4 measurement 24 rate 180"</span>}
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={handleAiServerVoiceParse}
-                disabled={isAiParsing}
-                className="p-2 bg-indigo-600/80 hover:bg-indigo-500 text-white rounded-xl text-xs font-black transition-all shrink-0 cursor-pointer disabled:opacity-50"
-                title="AI Gemini Parse"
-              >
-                <Sparkles size={14} className={isAiParsing ? 'animate-spin' : ''} />
-              </button>
-            </div>
-
-            {/* OPTIONAL HIDDEN TEXT INPUT FOR MANUAL TRANSCRIPT */}
-            {showTranscriptInput && (
-              <motion.div
-                initial={{ height: 0, opacity: 0 }}
-                animate={{ height: 'auto', opacity: 1 }}
-                exit={{ height: 0, opacity: 0 }}
-                className="overflow-hidden"
-              >
-                <input
-                  type="text"
-                  value={transcript}
-                  onChange={(e) => {
-                    setTranscript(e.target.value);
-                    parseVoiceText(e.target.value);
-                  }}
-                  placeholder="Type or edit spoken phrase..."
-                  className="w-full p-2 bg-slate-800 text-white text-xs font-mono rounded-xl border border-slate-700 outline-none"
-                />
-              </motion.div>
-            )}
-
-            {/* TRADITIONAL VOUCHER PREVIEW CARD (COMPACT) */}
-            <div className="p-3 bg-amber-50/90 dark:bg-slate-950 border-2 border-amber-300/60 dark:border-amber-500/30 rounded-2xl space-y-2 shadow-sm">
-              <div className="flex items-center justify-between border-b border-dashed border-amber-300 dark:border-slate-800 pb-1.5 text-xs">
-                <div className="flex items-center gap-1.5">
-                  <FileText size={14} className="text-amber-600 dark:text-amber-400" />
-                  <span className="font-black uppercase tracking-tight text-slate-900 dark:text-slate-100 text-xs">
-                    TRADITIONAL VOUCHER PREVIEW
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={handleReadoutPreview}
-                    className={`p-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                      isSpeakingPreview ? 'bg-amber-600 text-white animate-pulse' : 'text-amber-800 dark:text-amber-300 hover:bg-amber-100'
-                    }`}
-                    title="Audio Readout"
-                  >
-                    <Volume2 size={15} />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setShowManualEdit(prev => !prev)}
-                    className="p-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white rounded-lg transition-colors cursor-pointer"
-                    title="Fine-tune values manually"
-                  >
-                    <Edit3 size={15} />
-                  </button>
-                </div>
-              </div>
-
-              {/* TRADITIONAL LEDGER TABLE */}
-              <div className="overflow-x-auto rounded-xl border border-amber-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-                <table className="w-full text-left text-[11px] font-mono border-collapse">
-                  <thead>
-                    <tr className="bg-amber-100/60 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-black uppercase text-[9px] border-b border-amber-200 dark:border-slate-800">
-                      <th className="p-2">Description</th>
-                      <th className="p-2 text-center">Size</th>
-                      <th className="p-2 text-right">Weight</th>
-                      <th className="p-2 text-right">Rate</th>
-                      <th className="p-2 text-right">Total</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td className="p-2 font-bold text-slate-800 dark:text-slate-200">{parsedFabric} Roll</td>
-                      <td className="p-2 text-center font-black text-indigo-600 dark:text-indigo-400">
-                        {parsedMeasurement || 'Standard'}
-                      </td>
-                      <td className="p-2 text-right font-black text-slate-900 dark:text-white">
-                        {(parsedWeight || 0).toFixed(2)} kg
-                      </td>
-                      <td className="p-2 text-right font-black text-slate-900 dark:text-white">
-                        ₹{parsedRate || 0}
-                      </td>
-                      <td className="p-2 text-right font-black text-emerald-700 dark:text-emerald-400">
-                        ₹{Math.round(currentTotalAmount).toLocaleString()}
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-
-              {/* FINE-TUNE INPUTS (EXPANDABLE) */}
-              <AnimatePresence>
-                {showManualEdit && (
-                  <motion.div
-                    initial={{ height: 0, opacity: 0 }}
-                    animate={{ height: 'auto', opacity: 1 }}
-                    exit={{ height: 0, opacity: 0 }}
-                    className="overflow-hidden pt-1"
-                  >
-                    <div className="grid grid-cols-3 gap-1.5 text-[10px]">
-                      <div>
-                        <label className="text-[8px] font-black uppercase text-slate-400 block">Weight (kg):</label>
-                        <input
-                          type="number"
-                          step="0.01"
-                          value={parsedWeight ?? ''}
-                          onChange={(e) => setParsedWeight(parseFloat(e.target.value) || 0)}
-                          className="w-full p-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-mono font-bold text-slate-900 dark:text-white"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="text-[8px] font-black uppercase text-slate-400 block">Size/Measurement:</label>
-                        <input
-                          type="text"
-                          value={parsedMeasurement}
-                          onChange={(e) => setParsedMeasurement(e.target.value)}
-                          placeholder='e.g. 24"'
-                          className="w-full p-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-mono font-bold text-slate-900 dark:text-white"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="text-[8px] font-black uppercase text-slate-400 block">Rate (₹/kg):</label>
-                        <input
-                          type="number"
-                          value={parsedRate ?? ''}
-                          onChange={(e) => setParsedRate(parseFloat(e.target.value) || 0)}
-                          className="w-full p-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-mono font-bold text-slate-900 dark:text-white"
-                        />
-                      </div>
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-          </div>
-
-          {/* COMPACT FOOTER */}
-          <div className="p-3 bg-slate-50 dark:bg-slate-900/90 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
             <button
               type="button"
-              onClick={() => {
-                setTranscript('');
-                setInterimTranscript('');
-                setParsedWeight(null);
-                setParsedMeasurement('');
-                setParsedRate(null);
-              }}
-              className="p-2 text-slate-500 hover:text-slate-900 dark:hover:text-white rounded-xl text-xs font-bold transition-colors flex items-center gap-1 cursor-pointer"
-              title="Reset"
+              onClick={handleToggleInterrupt}
+              className="w-full flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60 text-left cursor-pointer"
             >
-              <RotateCcw size={14} />
-              <span className="hidden sm:inline">Reset</span>
+              <div>
+                <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                  Allow interrupting (use earphones)
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Keep mic open while replying and stop speech when you talk.
+                </div>
+              </div>
+              <div
+                className={`w-11 h-6 rounded-full shrink-0 p-0.5 transition-colors ${
+                  allowInterrupt ? 'bg-[#0B5F30]' : 'bg-slate-300 dark:bg-slate-700'
+                }`}
+              >
+                <div
+                  className={`w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                    allowInterrupt ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </div>
             </button>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                Cancel
-              </button>
-
-              <button
-                type="button"
-                onClick={handleConfirmSave}
-                disabled={!parsedWeight || parsedWeight <= 0}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl text-xs font-black uppercase tracking-wider shadow-md transition-all flex items-center gap-1.5 cursor-pointer"
-              >
-                <CheckCircle2 size={15} />
-                <span>Save Entry</span>
-              </button>
+            <div className="text-[11px] text-slate-400 dark:text-slate-500 flex items-center justify-between px-1">
+              <span>Learned name aliases</span>
+              <span className="font-mono font-bold">{totalAliasesLearned}</span>
             </div>
           </div>
-        </motion.div>
-      </div>
-    </AnimatePresence>
+        </div>
+      )}
+
+      {/* ===================== SESSION TRANSCRIPT HISTORY DRAWER ===================== */}
+      {showHistory && (
+        <div
+          className="fixed inset-0 z-30 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center"
+          onClick={() => setShowHistory(false)}
+        >
+          <div
+            className="w-full max-w-lg max-h-[75dvh] rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mt-3 sm:hidden" />
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-100 dark:border-slate-800">
+              <div>
+                <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                  Session Transcript
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Every sentence heard during this session
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowHistory(false)}
+                className="min-h-[44px] min-w-[44px] rounded-2xl flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label="Close transcript history"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-5 py-3 space-y-2.5">
+              {sessionTranscript.length === 0 ? (
+                <p className="text-xs text-slate-400 text-center py-8">
+                  No sentences captured yet.
+                </p>
+              ) : (
+                sessionTranscript.map((item) => (
+                  <div
+                    key={item.id}
+                    className={`rounded-2xl px-3.5 py-2.5 text-xs border ${
+                      item.kind === 'assistant'
+                        ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200/70 dark:border-emerald-900 text-emerald-900 dark:text-emerald-200'
+                        : item.kind === 'chatter'
+                          ? 'bg-slate-50 dark:bg-slate-800/40 border-slate-200/60 dark:border-slate-800 text-slate-400 dark:text-slate-500'
+                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-0.5 text-[10px] font-mono text-slate-400">
+                      <span>
+                        {item.kind === 'assistant'
+                          ? 'Assistant'
+                          : item.kind === 'chatter'
+                            ? 'Heard · Ignored'
+                            : item.kind === 'command'
+                              ? 'Command'
+                              : 'Heard'}
+                      </span>
+                      <span>{item.timestamp}</span>
+                    </div>
+                    <div className="font-medium leading-relaxed">{item.text}</div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
   );
 };

@@ -85,26 +85,35 @@ export default function CustomerHistory({
     return transactions.filter(t => t.customerId === customer.id);
   }, [transactions, customer?.id]);
 
+  const getTxDateObj = (tx: Transaction) => {
+    if (tx.date && /^\d{4}-\d{2}-\d{2}$/.test(tx.date)) {
+      const [y, m, d] = tx.date.split('-').map(Number);
+      const fallbackTime = new Date(tx.createdAt);
+      return new Date(y, m - 1, d, fallbackTime.getHours() || 12, fallbackTime.getMinutes() || 0);
+    }
+    return new Date(tx.createdAt);
+  };
+
   const filteredTx = useMemo(() => {
     let list = customerTx;
     if (filter !== 'all') {
       list = list.filter(t => t.type === filter);
     }
     if (startDate) {
-      const start = new Date(startDate);
-      start.setHours(0, 0, 0, 0);
-      list = list.filter(t => new Date(t.createdAt) >= start);
+      const [sy, sm, sd] = startDate.split('-').map(Number);
+      const start = new Date(sy, sm - 1, sd, 0, 0, 0, 0);
+      list = list.filter(t => getTxDateObj(t) >= start);
     }
     if (endDate) {
-      const end = new Date(endDate);
-      end.setHours(23, 59, 59, 999);
-      list = list.filter(t => new Date(t.createdAt) <= end);
+      const [ey, em, ed] = endDate.split('-').map(Number);
+      const end = new Date(ey, em - 1, ed, 23, 59, 59, 999);
+      list = list.filter(t => getTxDateObj(t) <= end);
     }
     
     return [...list].sort((a, b) => {
       let result = 0;
       if (sortKey === 'createdAt') {
-        result = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+        result = getTxDateObj(a).getTime() - getTxDateObj(b).getTime();
       } else if (sortKey === 'amount') {
         result = Math.abs(a.amount) - Math.abs(b.amount);
       } else if (sortKey === 'weight') {
@@ -677,43 +686,64 @@ export default function CustomerHistory({
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
                   {filteredTx.filter(t => t.type === 'cutting').flatMap((tx, txIdx) => {
-                    const d = new Date(tx.createdAt);
-                    const dateStr = `${d.getDate()}/${d.getMonth() + 1}`;
+                    const d = getTxDateObj(tx);
+                    const dateStr = `${d.getDate()}/${d.getMonth() + 1}/${String(d.getFullYear()).slice(-2)}`;
 
                     if (tx.batchItems && tx.batchItems.length > 0) {
-                      return tx.batchItems.map((item, sidx) => (
-                        <div 
-                          key={`${tx.id}-${sidx}`}
-                          className="border-2 border-emerald-700/30 dark:border-emerald-800/60 rounded-2xl bg-white dark:bg-slate-900 p-3 text-center flex flex-col justify-between h-28 shadow-sm relative hover:border-emerald-600 transition-all group"
-                        >
-                          <span className="absolute top-1.5 left-2 font-mono text-[9px] text-emerald-700/60 dark:text-emerald-400/60 font-bold">
-                            #{sidx + 1}
-                          </span>
-                          <div className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-1">
-                            {dateStr} <span className="text-[9px] text-slate-400 font-normal">(R{sidx + 1})</span>
+                      return tx.batchItems.map((item, sidx) => {
+                        const isItemCredit = Boolean(item.isCredit ?? tx.isCredit);
+                        return (
+                          <div 
+                            key={`${tx.id}-${sidx}`}
+                            className={`border-2 rounded-2xl p-3 text-center flex flex-col justify-between h-28 shadow-sm relative transition-all group ${
+                              isItemCredit
+                                ? 'border-rose-500/70 bg-rose-50/70 dark:bg-rose-950/30 hover:border-rose-500'
+                                : 'border-emerald-700/30 dark:border-emerald-800/60 bg-white dark:bg-slate-900 hover:border-emerald-600'
+                            }`}
+                          >
+                            <span className="absolute top-1.5 left-2 font-mono text-[9px] text-emerald-700/60 dark:text-emerald-400/60 font-bold">
+                              #{sidx + 1}
+                            </span>
+                            {isItemCredit && (
+                              <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[8px] font-black uppercase tracking-wider">
+                                CREDIT
+                              </span>
+                            )}
+                            <div className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-1">
+                              {dateStr} <span className="text-[9px] text-slate-400 font-normal">(R{sidx + 1})</span>
+                            </div>
+                            <div className="border-t border-dashed border-emerald-800/20 my-1"></div>
+                            <div className="text-lg font-black text-slate-900 dark:text-slate-100 font-mono leading-none">
+                              {item.weight ? item.weight.toFixed(1) : '0.0'}<span className="text-xs font-medium text-slate-500">kg</span>
+                            </div>
+                            <div className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 font-mono">
+                              ₹{item.rate || tx.rate || 0}/kg
+                            </div>
+                            <div className="border-t border-dashed border-emerald-800/20 my-1"></div>
+                            <div className="text-[10px] italic text-slate-500 truncate" title={item.measurement || tx.specification || tx.fabricType}>
+                              {item.measurement || tx.specification || tx.fabricType}
+                            </div>
                           </div>
-                          <div className="border-t border-dashed border-emerald-800/20 my-1"></div>
-                          <div className="text-lg font-black text-slate-900 dark:text-slate-100 font-mono leading-none">
-                            {item.weight ? item.weight.toFixed(1) : '0.0'}<span className="text-xs font-medium text-slate-500">kg</span>
-                          </div>
-                          <div className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 font-mono">
-                            ₹{item.rate || tx.rate || 0}/kg
-                          </div>
-                          <div className="border-t border-dashed border-emerald-800/20 my-1"></div>
-                          <div className="text-[10px] italic text-slate-500 truncate" title={item.measurement || tx.specification || tx.fabricType}>
-                            {item.measurement || tx.specification || tx.fabricType}
-                          </div>
-                        </div>
-                      ));
+                        );
+                      });
                     } else {
                       return [(
                         <div 
                           key={tx.id}
-                          className="border-2 border-emerald-700/30 dark:border-emerald-800/60 rounded-2xl bg-white dark:bg-slate-900 p-3 text-center flex flex-col justify-between h-28 shadow-sm relative hover:border-emerald-600 transition-all group"
+                          className={`border-2 rounded-2xl p-3 text-center flex flex-col justify-between h-28 shadow-sm relative transition-all group ${
+                            tx.isCredit
+                              ? 'border-rose-500/70 bg-rose-50/70 dark:bg-rose-950/30 hover:border-rose-500'
+                              : 'border-emerald-700/30 dark:border-emerald-800/60 bg-white dark:bg-slate-900 hover:border-emerald-600'
+                          }`}
                         >
                           <span className="absolute top-1.5 left-2 font-mono text-[9px] text-emerald-700/60 dark:text-emerald-400/60 font-bold">
                             #{txIdx + 1}
                           </span>
+                          {tx.isCredit && (
+                            <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[8px] font-black uppercase tracking-wider">
+                              CREDIT
+                            </span>
+                          )}
                           <div className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-1">
                             {dateStr}
                           </div>
@@ -902,12 +932,13 @@ export default function CustomerHistory({
                   </tr>
                 ) : (
                   filteredTx.map((tx, idx) => {
-                    const dateStr = new Date(tx.createdAt).toLocaleDateString('en-IN', {
+                    const txDate = getTxDateObj(tx);
+                    const dateStr = txDate.toLocaleDateString('en-IN', {
                       day: '2-digit',
                       month: 'short',
                       year: 'numeric'
                     });
-                    const timeStr = new Date(tx.createdAt).toLocaleTimeString('en-IN', {
+                    const timeStr = txDate.toLocaleTimeString('en-IN', {
                       hour: '2-digit',
                       minute: '2-digit'
                     });
@@ -921,9 +952,11 @@ export default function CustomerHistory({
                         className={`transition-colors ${
                           isSelected 
                             ? 'bg-indigo-500/15 dark:bg-indigo-950/40' 
-                            : idx % 2 === 0
-                              ? 'bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-800/50'
-                              : 'bg-slate-50/60 dark:bg-slate-900/30 hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                            : tx.isCredit
+                              ? 'bg-rose-50/70 dark:bg-rose-950/20 hover:bg-rose-100/70 dark:hover:bg-rose-950/35'
+                              : idx % 2 === 0
+                                ? 'bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                                : 'bg-slate-50/60 dark:bg-slate-900/30 hover:bg-slate-100 dark:hover:bg-slate-800/60'
                         }`}
                       >
                         <td className="p-3.5 pl-5 text-center border-r border-slate-200/50 dark:border-slate-800">
@@ -956,6 +989,11 @@ export default function CustomerHistory({
                               {isCutting ? <Scissors size={10} /> : <Receipt size={10} />}
                               {isCutting ? 'Cutting' : 'Payment'}
                             </span>
+                            {isCutting && tx.isCredit && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-rose-600 text-white shadow-sm">
+                                CREDIT
+                              </span>
+                            )}
                             {printedTxIds.includes(tx.id) ? (
                               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[8px] font-black uppercase tracking-wider bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-900">
                                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse"></span>
@@ -974,6 +1012,11 @@ export default function CustomerHistory({
                             <div className="space-y-1">
                               <div className="flex items-center gap-2 flex-wrap">
                                 <span className="font-black text-slate-800 dark:text-slate-100 uppercase tracking-tight">{tx.fabricType}</span>
+                                {tx.isCredit && (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-rose-600 text-white">
+                                    CREDIT (UNPAID)
+                                  </span>
+                                )}
                                 {tx.tag && (
                                   <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-tight ${tx.tag === 'Urgent' ? 'bg-rose-100 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/50'}`}>
                                     {tx.tag}

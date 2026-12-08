@@ -97,6 +97,13 @@ import { VoiceEntryModal } from './components/VoiceEntryModal';
 import OutdatedLinkModal from './components/OutdatedLinkModal';
 import BulkClientEditModal from './components/BulkClientEditModal';
 import { calculateMeasurementRate } from './lib/pricingRules';
+import {
+  getTodayLocalDateStr,
+  getYesterdayLocalDateStr,
+  formatDateToDDMMYYYY,
+  formatDateShortLabel,
+  parseSmartDateInput
+} from './lib/dateParser';
 
 // Modular Sub-tabs & theme configurations
 import { PALETTES, PaletteName } from './lib/theme';
@@ -817,23 +824,37 @@ export default function App() {
   const [isVoiceDictatingBatch, setIsVoiceDictatingBatch] = useState(false);
 
   // --- FORM STATES ---
-  const [fabric, setFabric] = useState<string>('');
+  const [fabric, setFabric] = useState<string>(() => {
+    try {
+      return localStorage.getItem('kathir_last_fabric') || 'Fine Fabric';
+    } catch {
+      return 'Fine Fabric';
+    }
+  });
+  const handleSelectQuietFabric = (nextFabric: string) => {
+    setFabric(nextFabric);
+    try {
+      localStorage.setItem('kathir_last_fabric', nextFabric);
+    } catch {
+      // ignore storage errors
+    }
+  };
   const [customFabricName, setCustomFabricName] = useState<string>('Custom');
-  const [customRate, setCustomRate] = useState<string>('');
+  const [customRate, setCustomRate] = useState<string>('15');
+  const [entryDate, setEntryDate] = useState<string>(() => getTodayLocalDateStr());
+  const [entryDateText, setEntryDateText] = useState<string>(() => formatDateToDDMMYYYY(getTodayLocalDateStr()));
+  const [isDateCalendarOpen, setIsDateCalendarOpen] = useState<boolean>(false);
   const [weight, setWeight] = useState<string>('');
+  const [entryRateOverride, setEntryRateOverride] = useState<string>('');
+  const [isEditingEntryRate, setIsEditingEntryRate] = useState<boolean>(false);
+  const [focusedBillField, setFocusedBillField] = useState<'date' | 'weight' | 'measurement' | 'rate' | null>(null);
+  const [billFieldError, setBillFieldError] = useState<{ field: 'date' | 'weight' | 'measurement' | 'rate'; message: string } | null>(null);
   const [note, setNote] = useState<string>('');
 
   const handleWeightChange = (val: string) => {
-    const cleaned = val.replace(/[^0-9.,\s+]/g, '');
-    const parts = cleaned.split(/[\s,+/]+/).map(p => p.trim()).filter(p => p !== '' && !isNaN(parseFloat(p)));
-    
-    if (parts.length > 1) {
-      setIsBatchMode(true);
-      setBatchRawInput(parts.join(', '));
-      setWeight('');
-      showToast(`✨ Auto-detected ${parts.length} rolls! Switched to Batch Mode.`, 'info');
-    } else {
-      setWeight(cleaned);
+    setWeight(val);
+    if (billFieldError?.field === 'weight') {
+      setBillFieldError(null);
     }
   };
 
@@ -968,6 +989,8 @@ export default function App() {
     weight: number;
     measurement: string;
     rate: number;
+    date?: string;
+    isCredit?: boolean;
     note?: string;
   }) => {
     const cust = customers.find(c => c.id === voiceData.customerId) || selectedCustomer;
@@ -977,8 +1000,20 @@ export default function App() {
     }
 
     const finalAmount = Math.round(voiceData.weight * voiceData.rate);
-    const nowISO = new Date().toISOString();
+    const now = new Date();
+    const nowISO = now.toISOString();
+    const selectedDateStr = voiceData.date && /^\d{4}-\d{2}-\d{2}$/.test(voiceData.date)
+      ? voiceData.date
+      : (entryDate || getTodayLocalDateStr());
+
+    let entryISO = nowISO;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(selectedDateStr)) {
+      const [y, m, d] = selectedDateStr.split('-').map(Number);
+      entryISO = new Date(y, m - 1, d, now.getHours(), now.getMinutes(), now.getSeconds()).toISOString();
+    }
+
     const newTxId = 'tx_' + Date.now();
+    const isCreditEntry = Boolean(voiceData.isCredit);
 
     const newTransaction: Transaction = {
       id: newTxId,
@@ -989,11 +1024,14 @@ export default function App() {
       rate: voiceData.rate,
       weight: voiceData.weight,
       amount: finalAmount,
-      note: voiceData.note || 'Voice Data Entry',
-      createdAt: nowISO,
+      note: voiceData.note || 'Voice Assistant Entry',
+      createdAt: entryISO,
+      date: selectedDateStr,
+      updatedAt: nowISO,
       recordedBy: 'Manager',
       tag: 'Regular',
-      specification: voiceData.measurement || undefined
+      specification: voiceData.measurement || undefined,
+      isCredit: isCreditEntry
     };
 
     const updatedTransactions = [newTransaction, ...transactions];
@@ -1012,8 +1050,8 @@ export default function App() {
       id: 'audit_' + Date.now(),
       timestamp: nowISO,
       operator: 'Operator (Voice)',
-      action: 'Voice Ledger Entry Created',
-      details: `Voice entry: ${voiceData.weight}kg (${voiceData.fabricType}) @ ₹${voiceData.rate}/kg = ₹${finalAmount} for ${cust.name}`
+      action: isCreditEntry ? 'Voice Credit Entry Created' : 'Voice Ledger Entry Created',
+      details: `Voice entry${isCreditEntry ? ' [CREDIT]' : ''}: ${voiceData.weight}kg (${voiceData.fabricType}) @ ₹${voiceData.rate}/kg = ₹${finalAmount} on ${selectedDateStr} for ${cust.name}`
     };
 
     setTransactions(updatedTransactions);
@@ -1023,7 +1061,10 @@ export default function App() {
 
     persist(updatedCustomers, updatedTransactions, rates);
 
-    showToast(`Saved Voice Ledger Entry: ₹${finalAmount.toLocaleString()} for ${cust.name}`, 'success');
+    showToast(
+      `Saved ${isCreditEntry ? 'CREDIT ' : ''}Voice Entry: ₹${finalAmount.toLocaleString('en-IN')} (${voiceData.weight} kg @ ₹${voiceData.rate}) for ${cust.name}`,
+      'success'
+    );
   };
 
   const handleSaveCustomerCustomRate = (customerId: string, fabricType: string, customRateVal: number) => {
@@ -1054,6 +1095,28 @@ export default function App() {
     }
   }, [selectedCustomerId]);
 
+  // Start cursor on Date whenever Cutting Entry Form becomes active (unless a modal is open)
+  useEffect(() => {
+    if (
+      activeTab === 'ledger' &&
+      managerTab === 'entry' &&
+      selectedCustomerId &&
+      !isVoiceEntryModalOpen &&
+      !isAdvancedBatchOpen &&
+      !isPaymentOpen &&
+      !isNewCustomerOpen
+    ) {
+      const timer = setTimeout(() => {
+        if (dateInputRef.current) {
+          dateInputRef.current.focus();
+          dateInputRef.current.select();
+          setFocusedBillField('date');
+        }
+      }, 90);
+      return () => clearTimeout(timer);
+    }
+  }, [activeTab, managerTab, selectedCustomerId]);
+
   // --- MODAL VISIBILITY ---
   const [isNewCustomerOpen, setIsNewCustomerOpen] = useState(false);
   const [isPaymentOpen, setIsPaymentOpen] = useState(false);
@@ -1066,7 +1129,13 @@ export default function App() {
   // --- TOAST NOTIFICATIONS ---
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'info' | 'error' } | null>(null);
 
+  const dateInputRef = useRef<HTMLInputElement>(null);
   const weightInputRef = useRef<HTMLInputElement>(null);
+  const measurementInputRef = useRef<HTMLInputElement>(null);
+  const rateBoxRef = useRef<HTMLDivElement>(null);
+  const rateOverrideInputRef = useRef<HTMLInputElement>(null);
+  const dateCalendarContainerRef = useRef<HTMLDivElement>(null);
+  const isSyncingRef = useRef<boolean>(false);
 
   // --- FRONT PAGE QUICK CASH DESK STATES ---
   const [quickCashMode, setQuickCashMode] = useState<'expense' | 'income'>('expense');
@@ -1200,6 +1269,11 @@ export default function App() {
   // Global Keyboard Shortcuts for Desktop & Laptop Operators
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      // Never intercept keys while Assistant Mode or Advanced Page modal is open
+      if (isVoiceEntryModalOpen || isAdvancedBatchOpen) {
+        return;
+      }
+
       const target = e.target as HTMLElement;
       const isInput = target && (
         target.tagName === 'INPUT' || 
@@ -1322,6 +1396,8 @@ export default function App() {
     isStatementOpen, 
     isPaymentOpen, 
     isSyncModalOpen, 
+    isVoiceEntryModalOpen,
+    isAdvancedBatchOpen,
     printPreviewState.isOpen, 
     selectedCustomerId, 
     customers, 
@@ -1471,9 +1547,27 @@ export default function App() {
     return Array.from(map.values());
   };
 
-  // Stable Core Sync Engine using latest ref
+  // Safe JSON parser helper — guarantees HTML fallback pages or transient restarts never throw SyntaxError
+  const safeParseJsonResponse = async (res: Response): Promise<any | null> => {
+    if (!res.ok) return null;
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.includes('application/json')) {
+      return null;
+    }
+    try {
+      return await res.json();
+    } catch {
+      return null;
+    }
+  };
+
+  // Stable Core Sync Engine using latest ref with in-flight guard and HTML/network resilience
   const syncWithServer = async (roomName: string) => {
     if (!roomName.trim()) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (isSyncingRef.current) return;
+
+    isSyncingRef.current = true;
     setSyncStatus('syncing');
     try {
       const initialGetDoneRoom = localStorage.getItem('rib_cutting_initial_get_done');
@@ -1482,10 +1576,12 @@ export default function App() {
 
       if (shouldFetchServerFirst) {
         // Fetch existing data for this room first from cloud storage
-        const getResponse = await fetch(`/api/sync/get?room=${encodeURIComponent(roomName.trim())}`);
-        if (getResponse.ok) {
-          const serverData = await getResponse.json();
-          if (serverData && !serverData.empty) {
+        const getResponse = await fetch(`/api/sync/get?room=${encodeURIComponent(roomName.trim())}`, {
+          headers: { Accept: 'application/json' }
+        });
+        const serverData = await safeParseJsonResponse(getResponse);
+        if (serverData) {
+          if (!serverData.empty) {
             // Save a pre-sync safety backup of current local state BEFORE merging, just in case!
             const currentLocalData = getLocalData();
             const currentExpensesStr = localStorage.getItem('rib_cutting_expenses');
@@ -1705,7 +1801,10 @@ export default function App() {
       
       const response = await fetch(`/api/sync/push`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json'
+        },
         body: JSON.stringify({
           room: roomName.trim(),
           data: { 
@@ -1732,8 +1831,12 @@ export default function App() {
         })
       });
 
-      if (!response.ok) throw new Error('Network response was not ok');
-      const merged = await response.json();
+      const merged = await safeParseJsonResponse(response);
+      if (!merged) {
+        // Server may be restarting or temporarily unreachable; gracefully retry on next cycle
+        setSyncStatus('idle');
+        return;
+      }
 
       setCustomers(merged.customers || []);
       setTransactions(merged.transactions || []);
@@ -1816,21 +1919,24 @@ export default function App() {
 
       setSyncStatus('success');
       setLastSyncedTime(new Date().toLocaleTimeString());
-    } catch (err) {
-      console.error('Sync failed', err);
-      setSyncStatus('error');
+    } catch {
+      // Transient network hiccup or dev server reload — stay offline-safe and retry automatically on next tick
+      setSyncStatus('idle');
+    } finally {
+      isSyncingRef.current = false;
     }
   };
 
   // Fetch database status from server
   const fetchDbStatus = async () => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     try {
-      const res = await fetch('/api/sync/status');
-      if (res.ok) {
-        const data = await res.json();
+      const res = await fetch('/api/sync/status', { headers: { Accept: 'application/json' } });
+      const data = await safeParseJsonResponse(res);
+      if (data) {
         setDbStatus(data);
       }
-    } catch (e) {
+    } catch {
       // Gracefully ignore network errors
     }
   };
@@ -2344,21 +2450,28 @@ export default function App() {
     setSelectedCustomerId(customer.id);
     setSearchQuery('');
     setManagerTab('entry');
-    // Reset form
-    setFabric('');
-    setCustomFabricName('Custom');
-    setCustomRate('');
+    // Reset per-entry fields while keeping active rate & remembered fabric ready
+    const todayStr = getTodayLocalDateStr();
+    setEntryDate(todayStr);
+    setEntryDateText(formatDateToDDMMYYYY(todayStr));
+    setIsDateCalendarOpen(false);
     setWeight('');
+    setEntryRateOverride('');
+    setIsEditingEntryRate(false);
+    setBillFieldError(null);
     setNote('');
     setBatchRawInput('');
     setIsBatchMode(false);
     setTxTag('Regular');
     setSpecification('');
 
-    // Auto-focus weights
+    // Start cursor on Date field (EDIT B flow: Date -> Weight -> Measurement -> Rate)
     setTimeout(() => {
-      weightInputRef.current?.focus();
-    }, 120);
+      if (!isVoiceEntryModalOpen && !isAdvancedBatchOpen) {
+        dateInputRef.current?.focus();
+        dateInputRef.current?.select();
+      }
+    }, 100);
   };
 
   // --- INTELLIGENT VOICE QUERY WITH WEB SPEECH API & DYNAMIC FALLBACK ---
@@ -2477,28 +2590,169 @@ export default function App() {
     return calculateMeasurementRate(specification, fabric || 'Fine Fabric');
   }, [specification, fabric]);
 
-  // --- CURRENT FABRIC RATE CALCULATION ---
+  // --- ACTIVE BASE RATE (Default 15, stays active until changed) ---
   const currentRate = useMemo(() => {
-    // 1. Operator manual custom rate override
-    if (customRate && parseFloat(customRate) > 0) {
-      return parseFloat(customRate);
+    const parsed = parseFloat(customRate);
+    if (!isNaN(parsed) && parsed > 0) {
+      return parsed;
     }
-    // 2. Measurement-based auto pricing rule
+    return 15;
+  }, [customRate]);
+
+  // --- EFFECTIVE ENTRY RATE (1. One-entry tap override -> 2. Auto-pricing rule -> 3. Active rate) ---
+  const effectiveEntryRate = useMemo(() => {
+    if (entryRateOverride.trim() !== '') {
+      const overrideNum = parseFloat(entryRateOverride);
+      if (!isNaN(overrideNum) && overrideNum > 0) {
+        return overrideNum;
+      }
+    }
     if (autoMeasurementPricing && autoMeasurementPricing.rate > 0) {
       return autoMeasurementPricing.rate;
     }
-    // 3. Negotiated special rate for client
-    if (selectedCustomer?.customRates && selectedCustomer.customRates[fabric]) {
-      return selectedCustomer.customRates[fabric];
+    return currentRate;
+  }, [entryRateOverride, autoMeasurementPricing, currentRate]);
+
+  // Sync entryDateText whenever entryDate changes programmatically
+  useEffect(() => {
+    setEntryDateText(formatDateToDDMMYYYY(entryDate));
+  }, [entryDate]);
+
+  // Close bill calendar popover when clicking outside
+  useEffect(() => {
+    if (!isDateCalendarOpen) return;
+    const onOutsideClick = (ev: MouseEvent) => {
+      if (dateCalendarContainerRef.current && !dateCalendarContainerRef.current.contains(ev.target as Node)) {
+        setIsDateCalendarOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onOutsideClick);
+    return () => document.removeEventListener('mousedown', onOutsideClick);
+  }, [isDateCalendarOpen]);
+
+  // Smooth focus helper for Cutting Entry Form (EDIT B)
+  const focusBillField = (field: 'date' | 'weight' | 'measurement' | 'rate') => {
+    if (isVoiceEntryModalOpen || isAdvancedBatchOpen) return;
+    setFocusedBillField(field);
+    setTimeout(() => {
+      let el: HTMLElement | null = null;
+      if (field === 'date') el = dateInputRef.current;
+      else if (field === 'weight') el = weightInputRef.current;
+      else if (field === 'measurement') el = measurementInputRef.current;
+      else if (field === 'rate') el = isEditingEntryRate ? rateOverrideInputRef.current : rateBoxRef.current;
+
+      if (!el) return;
+      if ((el as HTMLInputElement).disabled) return;
+      el.focus();
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (el instanceof HTMLInputElement && typeof el.select === 'function') {
+        el.select();
+      }
+    }, 20);
+  };
+
+  // Validate and commit smart date text ("27", "27/11", "today", "yesterday", "DD/MM/YYYY", "YYYY-MM-DD")
+  const commitDateInputText = (): boolean => {
+    const parsed = parseSmartDateInput(entryDateText);
+    if (!parsed) {
+      setBillFieldError({
+        field: 'date',
+        message: 'Enter a valid date (e.g. 27, 27/11, or yesterday)'
+      });
+      focusBillField('date');
+      return false;
     }
-    // 4. Custom fabric rate if fabric is Custom
-    if (fabric === 'Custom') {
-      const rateVal = parseFloat(customRate);
-      return isNaN(rateVal) ? 0 : rateVal;
+    const todayStr = getTodayLocalDateStr();
+    const clamped = parsed > todayStr ? todayStr : parsed;
+    setEntryDate(clamped);
+    setEntryDateText(formatDateToDDMMYYYY(clamped));
+    if (billFieldError?.field === 'date') {
+      setBillFieldError(null);
     }
-    // 5. Default fabric rate
-    return rates[fabric] || 0;
-  }, [fabric, customRate, rates, autoMeasurementPricing, selectedCustomer]);
+    return true;
+  };
+
+  // Ordered Enter & Arrow key navigation for Cutting Entry Form (EDIT B)
+  const BILL_FIELD_ORDER: Array<'date' | 'weight' | 'measurement' | 'rate'> = [
+    'date',
+    'weight',
+    'measurement',
+    'rate'
+  ];
+
+  const handleBillFieldKeyDown = (
+    field: 'date' | 'weight' | 'measurement' | 'rate',
+    e: React.KeyboardEvent
+  ) => {
+    // Never trigger background form navigation while Assistant Mode or Advanced Page modal is open
+    if (isVoiceEntryModalOpen || isAdvancedBatchOpen) return;
+
+    // Allow normal arrow navigation inside open calendar popover
+    if (field === 'date' && isDateCalendarOpen) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setIsDateCalendarOpen(false);
+        focusBillField('date');
+      }
+      return;
+    }
+
+    // ArrowLeft / ArrowRight: move cursor inside text normally, NEVER change fields
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      return;
+    }
+
+    // ArrowDown / ArrowUp: move smoothly between fields without altering number values
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (field === 'date' && entryDateText.trim()) {
+        const parsed = parseSmartDateInput(entryDateText);
+        if (parsed) {
+          const todayStr = getTodayLocalDateStr();
+          const clamped = parsed > todayStr ? todayStr : parsed;
+          setEntryDate(clamped);
+          setEntryDateText(formatDateToDDMMYYYY(clamped));
+        }
+      }
+      const idx = BILL_FIELD_ORDER.indexOf(field);
+      const nextIdx = e.key === 'ArrowDown'
+        ? Math.min(idx + 1, BILL_FIELD_ORDER.length - 1)
+        : Math.max(idx - 1, 0);
+      if (nextIdx !== idx) {
+        if (field === 'rate' && isEditingEntryRate) {
+          setIsEditingEntryRate(false);
+        }
+        focusBillField(BILL_FIELD_ORDER[nextIdx]);
+      }
+      return;
+    }
+
+    // Enter key flow: Date -> Weight -> Measurement -> Rate (saves!)
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (field === 'date') {
+        if (!commitDateInputText()) return;
+        focusBillField('weight');
+      } else if (field === 'weight') {
+        const wNum = parseFloat(weight);
+        if (!weight.trim() || isNaN(wNum) || wNum <= 0) {
+          setBillFieldError({
+            field: 'weight',
+            message: 'Please enter a valid weight in kg'
+          });
+          focusBillField('weight');
+          return;
+        }
+        setBillFieldError(null);
+        focusBillField('measurement');
+      } else if (field === 'measurement') {
+        setBillFieldError(null);
+        focusBillField('rate');
+      } else if (field === 'rate') {
+        handleSaveTransaction();
+      }
+    }
+  };
 
   // --- BATCH PARSING CALCULATORS ---
   const parsedBatchWeights = useMemo(() => {
@@ -2596,61 +2850,47 @@ export default function App() {
 
   // --- LIVE BILLING TOTAL ---
   const calculateTotal = () => {
-    if (!isBatchMode) {
-      const finalWeight = parseFloat(weight);
-      if (isNaN(finalWeight) || finalWeight <= 0) return 0;
-      return finalWeight * currentRate;
-    }
-    if (batchInputType === 'interactive') {
-      return interactiveBatchAmountSum;
-    } else {
-      return batchWeightSum * currentRate;
-    }
+    const finalWeight = parseFloat(weight);
+    if (isNaN(finalWeight) || finalWeight <= 0) return 0;
+    return finalWeight * effectiveEntryRate;
   };
 
   // --- SAVE TRANSACTION ACTION ---
   const handleSaveTransaction = () => {
     if (!selectedCustomer) return;
-    if (!fabric) {
-      showToast('Please select a fabric type first.', 'error');
+
+    // Commit date text first if user edited it directly
+    if (!commitDateInputText()) return;
+
+    const finalWeight = parseFloat(weight);
+    if (!weight.trim() || isNaN(finalWeight) || finalWeight <= 0) {
+      setBillFieldError({ field: 'weight', message: 'Please enter a valid weight in kg' });
+      focusBillField('weight');
       return;
     }
 
-    const finalWeight = isBatchMode ? batchWeightSum : parseFloat(weight);
-    if (isNaN(finalWeight) || finalWeight <= 0) {
-      showToast('Please enter a valid weight in kg.', 'error');
+    const activeFabric = fabric || 'Fine Fabric';
+    const finalFabricName = activeFabric === 'Custom' ? (customFabricName.trim() || 'Custom') : activeFabric;
+    const finalRate = effectiveEntryRate;
+    if (isNaN(finalRate) || finalRate <= 0) {
+      setBillFieldError({ field: 'rate', message: 'Please enter a valid rate (Rs/kg)' });
+      focusBillField('rate');
       return;
     }
 
-    const finalFabricName = fabric === 'Custom' ? customFabricName.trim() : fabric;
-    const finalRate = currentRate;
-    
-    // Calculate final amount and compile batch items
-    let finalAmount = 0;
-    let finalBatchItems: BatchItem[] | undefined = undefined;
-
-    if (isBatchMode) {
-      if (batchInputType === 'interactive') {
-        finalAmount = interactiveBatchAmountSum;
-        finalBatchItems = draftBatchItems.map(item => ({
-          ...item,
-          rate: item.rate !== undefined ? item.rate : finalRate
-        }));
-      } else {
-        finalAmount = finalWeight * finalRate;
-        finalBatchItems = parsedBatchWeights.map((w, idx) => ({
-          id: `bi_${Date.now()}_${idx}`,
-          weight: w,
-          measurement: specification.trim() || undefined,
-          rate: finalRate
-        }));
-      }
-    } else {
-      finalAmount = finalWeight * finalRate;
-    }
+    setBillFieldError(null);
+    const finalAmount = Math.round(finalWeight * finalRate);
+    const finalBatchItems: BatchItem[] | undefined = undefined;
 
     const newTxId = 'tx_' + Date.now();
-    const nowISO = new Date().toISOString();
+    const now = new Date();
+    const selectedDateStr = entryDate || getTodayLocalDateStr();
+    let entryISO = now.toISOString();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(selectedDateStr)) {
+      const [y, m, d] = selectedDateStr.split('-').map(Number);
+      const localEntryDate = new Date(y, m - 1, d, now.getHours(), now.getMinutes(), now.getSeconds());
+      entryISO = localEntryDate.toISOString();
+    }
 
     const newTransaction: Transaction = {
       id: newTxId,
@@ -2662,12 +2902,15 @@ export default function App() {
       weight: finalWeight,
       amount: finalAmount,
       note: note.trim(),
-      createdAt: nowISO,
+      createdAt: entryISO,
+      date: selectedDateStr,
+      updatedAt: now.toISOString(),
       recordedBy: 'Manager',
       tag: txTag,
       specification: specification.trim() || undefined,
       batchWeights: isBatchMode ? parsedBatchWeights.join(', ') : undefined,
-      batchItems: finalBatchItems
+      batchItems: finalBatchItems,
+      isCredit: false
     };
  
      // Update Customer Balance
@@ -2676,7 +2919,7 @@ export default function App() {
          return {
            ...c,
            balance: c.balance + finalAmount,
-           lastActive: nowISO
+           lastActive: now.toISOString()
          };
        }
        return c;
@@ -2704,10 +2947,10 @@ export default function App() {
     
     addAuditLog(
       'Add Cutting Entry', 
-      `Recorded ${finalFabricName} cutting of ${finalWeight} kg (₹${finalAmount.toLocaleString()}) for client ${selectedCustomer.name}`
+      `Recorded ${finalFabricName} cutting of ${finalWeight} kg @ ₹${finalRate}/kg (₹${finalAmount.toLocaleString()}) on ${selectedDateStr} for client ${selectedCustomer.name}`
     );
     
-    showToast(`Saved ₹${finalAmount.toLocaleString()} cutting for ${selectedCustomer.name}!`, 'success');
+    showToast(`Saved ₹${finalAmount.toLocaleString()} (${finalWeight} kg × ₹${finalRate}) for ${selectedCustomer.name}!`, 'success');
 
     // Check if exceeded limit and show alert
     const newBalance = selectedCustomer.balance + finalAmount;
@@ -2716,19 +2959,21 @@ export default function App() {
       showToast(`Warning: Client has exceeded their credit threshold!`, 'error');
     }
 
-    // Reset Form
-    setFabric('');
-    setCustomFabricName('Custom');
-    setCustomRate('');
+    // Reset per-entry inputs ONLY — keep Date, active customRate, and remembered fabric; return cursor to Weight!
     setWeight('');
+    setSpecification('');
+    setEntryRateOverride('');
+    setIsEditingEntryRate(false);
+    setBillFieldError(null);
     setNote('');
     setBatchRawInput('');
-    setSpecification('');
     setTxTag('Regular');
     setDraftBatchItems([]);
     setActiveItemIndex(null);
     setTouchWeight('');
     setTouchRate('');
+
+    focusBillField('weight');
   };
 
   // --- SAVE PAYMENT ACTION ---
@@ -3604,6 +3849,43 @@ export default function App() {
     setEditingTransaction(null);
   };
 
+  // --- TOGGLE CREDIT / PAID STATUS (PERSISTED TO DATABASE) ---
+  const handleToggleTransactionCredit = (txId: string) => {
+    const target = transactions.find(t => t.id === txId);
+    if (!target) return;
+
+    const nextIsCredit = !target.isCredit;
+    const nowISO = new Date().toISOString();
+
+    const updatedTransactions = transactions.map(tx => {
+      if (tx.id === txId) {
+        return {
+          ...tx,
+          isCredit: nextIsCredit,
+          updatedAt: nowISO,
+          batchItems: tx.batchItems
+            ? tx.batchItems.map(item => ({ ...item, isCredit: nextIsCredit }))
+            : tx.batchItems
+        };
+      }
+      return tx;
+    });
+
+    persist(customers, updatedTransactions, rates);
+
+    addAuditLog(
+      nextIsCredit ? 'Mark Entry as Credit' : 'Clear Entry to Paid',
+      `${nextIsCredit ? 'Marked as CREDIT (unpaid)' : 'Cleared back to PAID'} entry #${txId.slice(-6).toUpperCase()} (₹${Math.abs(target.amount).toLocaleString()}) for ${target.customerName}`
+    );
+
+    showToast(
+      nextIsCredit
+        ? `Marked ₹${Math.abs(target.amount).toLocaleString()} entry as CREDIT (Unpaid)`
+        : `Cleared ₹${Math.abs(target.amount).toLocaleString()} entry back to PAID`,
+      nextIsCredit ? 'info' : 'success'
+    );
+  };
+
   // --- SAVE ADVANCED BATCH ROLL TRANSACTION ---
   const handleSaveAdvancedBatch = (
     customerId: string,
@@ -3621,27 +3903,50 @@ export default function App() {
     }
 
     const totalWeight = items.reduce((sum, item) => sum + item.weight, 0);
-    const totalAmount = items.reduce((sum, item) => sum + (item.weight * (item.rate ?? (rates[fabricType as keyof FabricRates] || 0))), 0);
+    const totalAmount = items.reduce((sum, item) => sum + (item.weight * (item.rate ?? 15)), 0);
 
-    const newTxId = 'tx_' + Date.now();
+    const parsedDate = new Date(dateISO);
+    const dateYYYYMMDD = !isNaN(parsedDate.getTime())
+      ? `${parsedDate.getFullYear()}-${String(parsedDate.getMonth() + 1).padStart(2, '0')}-${String(parsedDate.getDate()).padStart(2, '0')}`
+      : getTodayLocalDateStr();
+    const nowISO = new Date().toISOString();
 
-    const newTransaction: Transaction = {
-      id: newTxId,
-      customerId: customerId,
-      customerName: targetCustomer.name,
-      type: 'cutting',
-      fabricType: fabricType,
-      rate: rates[fabricType as keyof FabricRates] || 0,
-      weight: totalWeight,
-      amount: totalAmount,
-      note: noteText.trim(),
-      createdAt: dateISO,
-      recordedBy: 'Manager',
-      tag: tag,
-      specification: specification.trim() || undefined,
-      batchWeights: items.map(i => i.weight).join(', '),
-      batchItems: items
+    const creditItems = items.filter(i => Boolean(i.isCredit));
+    const paidItems = items.filter(i => !i.isCredit);
+    const newTransactions: Transaction[] = [];
+
+    const buildBatchTx = (groupItems: BatchItem[], isCreditGroup: boolean, suffix: string): Transaction => {
+      const grpWeight = groupItems.reduce((sum, item) => sum + item.weight, 0);
+      const grpAmount = groupItems.reduce((sum, item) => sum + (item.weight * (item.rate ?? 15)), 0);
+      const effectiveRate = grpWeight > 0 ? Math.round((grpAmount / grpWeight) * 100) / 100 : (groupItems[0]?.rate ?? 15);
+      return {
+        id: `tx_${Date.now()}${suffix}`,
+        customerId: customerId,
+        customerName: targetCustomer.name,
+        type: 'cutting',
+        fabricType: fabricType,
+        rate: effectiveRate,
+        weight: grpWeight,
+        amount: grpAmount,
+        note: noteText.trim(),
+        createdAt: dateISO,
+        date: dateYYYYMMDD,
+        updatedAt: nowISO,
+        recordedBy: 'Manager',
+        tag: tag,
+        specification: specification.trim() || undefined,
+        batchWeights: groupItems.map(i => i.weight).join(', '),
+        batchItems: groupItems,
+        isCredit: isCreditGroup
+      };
     };
+
+    if (creditItems.length > 0 && paidItems.length > 0) {
+      newTransactions.push(buildBatchTx(creditItems, true, '_c'));
+      newTransactions.push(buildBatchTx(paidItems, false, '_p'));
+    } else {
+      newTransactions.push(buildBatchTx(items, creditItems.length > 0, ''));
+    }
 
     // Update Customer Balance
     const updatedCustomers = customers.map(c => {
@@ -3649,13 +3954,13 @@ export default function App() {
         return {
           ...c,
           balance: c.balance + totalAmount,
-          lastActive: dateISO
+          lastActive: nowISO
         };
       }
       return c;
     });
 
-    const updatedTransactions = [newTransaction, ...transactions];
+    const updatedTransactions = [...newTransactions, ...transactions];
 
     persist(updatedCustomers, updatedTransactions, rates);
 
@@ -4825,984 +5130,567 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* LEDGER WORKSPACE SUB-TABS */}
-                <div className="flex border-b border-slate-200/10 gap-3">
+                {/* LEDGER WORKSPACE SUB-TABS + EXTERNAL ADVANCED BUTTON (OUTSIDE ENTRY FORM) */}
+                <div className="flex flex-wrap items-center justify-between border-b border-slate-200/10 gap-3 pb-0.5">
+                  <div className="flex gap-3">
+                    <button
+                      onClick={() => setManagerTab('entry')}
+                      className={`pb-3 px-4 font-black text-xs uppercase tracking-wider transition-all border-b-2 cursor-pointer ${
+                        managerTab === 'entry' ? `border-indigo-600 ${styles.primaryText}` : 'border-transparent text-slate-400 hover:text-slate-600'
+                      }`}
+                    >
+                      Cutting Entry Form
+                    </button>
+                    <button
+                      onClick={() => setManagerTab('history')}
+                      className={`pb-3 px-4 font-black text-xs uppercase tracking-wider transition-all border-b-2 cursor-pointer ${
+                        managerTab === 'history' ? `border-indigo-600 ${styles.primaryText}` : 'border-transparent text-slate-400 hover:text-slate-600'
+                      }`}
+                    >
+                      Ledger Statement ({transactions.filter(t => t.customerId === selectedCustomer.id).length})
+                    </button>
+                  </div>
+
+                  {/* External Advanced Button — Outside the Cutting Entry Form fields */}
                   <button
-                    onClick={() => setManagerTab('entry')}
-                    className={`pb-3 px-4 font-black text-xs uppercase tracking-wider transition-all border-b-2 ${
-                      managerTab === 'entry' ? `border-indigo-600 ${styles.primaryText}` : 'border-transparent text-slate-400 hover:text-slate-600'
-                    }`}
+                    type="button"
+                    onClick={() => setIsAdvancedBatchOpen(true)}
+                    className="mb-2 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-[11px] font-black uppercase tracking-wider shadow-md transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
+                    title="Open Advanced Data Entry & Credit Manager"
                   >
-                    Cutting Entry Form
-                  </button>
-                  <button
-                    onClick={() => setManagerTab('history')}
-                    className={`pb-3 px-4 font-black text-xs uppercase tracking-wider transition-all border-b-2 ${
-                      managerTab === 'history' ? `border-indigo-600 ${styles.primaryText}` : 'border-transparent text-slate-400 hover:text-slate-600'
-                    }`}
-                  >
-                    Ledger Statement ({transactions.filter(t => t.customerId === selectedCustomer.id).length})
+                    <Layers size={13} />
+                    <span>Advanced</span>
+                    {transactions.filter(t => t.type === 'cutting' && t.isCredit).length > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-rose-500 text-white text-[9px] font-mono leading-none">
+                        {transactions.filter(t => t.type === 'cutting' && t.isCredit).length} CR
+                      </span>
+                    )}
                   </button>
                 </div>
 
                 {managerTab === 'entry' ? (
                   <div className={`rounded-3xl border overflow-hidden ${cardStyle}`}>
-                    <div className={`p-4 border-b flex flex-wrap justify-between items-center gap-2 ${theme === 'dark' ? 'bg-slate-900/50 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                      <h3 className="font-black text-xs uppercase tracking-widest text-slate-400">Record Fabric cutting</h3>
+                    {/* QUIET BILL HEADER: Fabric Toggle (excluded from Enter flow) + Assistant Mode */}
+                    <div className={`px-4 py-3 border-b flex flex-wrap justify-between items-center gap-2 ${theme === 'dark' ? 'bg-slate-900/50 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                      <div className="flex items-center gap-2.5 flex-wrap">
+                        <h3 className="font-black text-xs uppercase tracking-widest text-slate-500 dark:text-slate-400">
+                          Cutting Bill
+                        </h3>
+                        {/* Small, quiet Fabric toggle (remembers last used, NOT part of Enter flow) */}
+                        <div
+                          className="inline-flex items-center p-0.5 rounded-lg bg-slate-200/70 dark:bg-slate-800 border border-slate-300/40 dark:border-slate-700"
+                          aria-label="Fabric type"
+                        >
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onClick={() => handleSelectQuietFabric('Fine Fabric')}
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer ${
+                              !fabric.toLowerCase().includes('poly')
+                                ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-sm'
+                                : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
+                            }`}
+                          >
+                            Fine
+                          </button>
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onClick={() => handleSelectQuietFabric('Polyester')}
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer ${
+                              fabric.toLowerCase().includes('poly')
+                                ? 'bg-white dark:bg-slate-700 text-purple-600 dark:text-purple-300 shadow-sm'
+                                : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
+                            }`}
+                          >
+                            Polyester
+                          </button>
+                        </div>
+                      </div>
+
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
+                          tabIndex={-1}
                           onClick={() => setIsVoiceEntryModalOpen(true)}
-                          className="px-3 py-1.5 bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-700 hover:from-indigo-500 hover:to-purple-500 text-white rounded-xl text-[10px] font-black uppercase tracking-wider shadow-md transition-all flex items-center gap-1.5 cursor-pointer hover:scale-105 active:scale-95"
-                          title="Click to dictate roll entry using voice input"
+                          className="px-3 py-1.5 bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-700 hover:from-indigo-500 hover:to-purple-500 text-white rounded-xl text-[10px] font-black uppercase tracking-wider shadow-md transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
+                          title="Open Voice Data Input / Assistant Mode"
                         >
-                          <Mic size={13} className="animate-pulse text-indigo-200" />
-                          <span>Voice Data Input</span>
+                          <Mic size={13} className="text-indigo-200" />
+                          <span>Assistant Mode</span>
                         </button>
-                        <span className="text-[9px] font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/60 px-2.5 py-1 rounded-full border border-indigo-200/50 uppercase">Tiruppur Grid Sync</span>
                       </div>
                     </div>
 
-                    <div className="p-3.5 sm:p-5 md:p-6 space-y-3.5 md:space-y-6">
-                      
-                      {/* Grid Row: Side-by-side Fabric Type and Weight Input */}
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-6 items-stretch">
-                        
-                        {/* Left Side: Fabric Type selection & History Price Suggestions */}
-                        <div className="space-y-4 flex flex-col justify-between">
-                          <div className="space-y-2">
-                            {/* Fabric Type selector header with icon toggle button */}
-                            <div className="flex items-center justify-between gap-2 p-2.5 bg-slate-50 dark:bg-slate-900/60 border border-slate-200/20 rounded-2xl">
-                              <div className="min-w-0 flex items-center gap-2">
-                                <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block shrink-0">Fabric:</span>
-                                <span className="text-xs font-black uppercase text-indigo-600 dark:text-indigo-400 truncate bg-indigo-50 dark:bg-indigo-950/60 px-2.5 py-1 rounded-xl border border-indigo-200/50">
-                                  {fabric === 'Custom' ? (customFabricName || 'Custom Fabric') : fabric} (₹{currentRate}/kg)
-                                </span>
-                              </div>
-
-                              <button
-                                type="button"
-                                onClick={() => setIsFabricDropdownOpen(!isFabricDropdownOpen)}
-                                className={`px-2.5 py-1.5 rounded-xl font-black text-[10px] uppercase tracking-wider transition-all flex items-center gap-1.5 cursor-pointer border shadow-sm shrink-0 ${
-                                  isFabricDropdownOpen
-                                    ? 'bg-indigo-600 text-white border-transparent ring-2 ring-indigo-400'
-                                    : `${theme === 'dark' ? 'bg-slate-800 text-indigo-300 border-slate-700 hover:bg-slate-750' : 'bg-white text-indigo-600 border-indigo-200 hover:bg-indigo-50'}`
-                                }`}
-                                title="Click icon to choose fabric type"
-                              >
-                                <Scissors size={13} className="text-indigo-400" />
-                                <span>Change</span>
-                                <ChevronDown size={12} className={`transition-transform duration-200 ${isFabricDropdownOpen ? 'rotate-180' : ''}`} />
-                              </button>
-                            </div>
-
-                            {/* Dynamic Measurement Auto-Pricing Banner / Custom Price Input Bar */}
-                            {autoMeasurementPricing && (
-                              <AnimatePresence>
-                                {autoMeasurementPricing.isCustomRequired ? (
-                                  <motion.div
-                                    initial={{ opacity: 0, y: -4 }}
-                                    animate={{ opacity: 1, y: 0 }}
-                                    className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-2xl space-y-2"
-                                  >
-                                    <div className="flex items-center justify-between">
-                                      <span className="text-[10px] font-black uppercase text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
-                                        <AlertTriangle size={13} />
-                                        <span>Ultra-Fine Cut (&lt; 1.9 cm): Custom Price Required</span>
-                                      </span>
-                                      <span className="text-xs font-mono font-black text-amber-600 dark:text-amber-400">
-                                        {autoMeasurementPricing.parsedCm} cm
-                                      </span>
-                                    </div>
-                                    <div className="flex items-center gap-1.5 flex-wrap">
-                                      <span className="text-[9px] font-black uppercase text-slate-400">Presets:</span>
-                                      {[25, 28, 30, 32, 35].map(preset => (
-                                        <button
-                                          key={preset}
-                                          type="button"
-                                          onClick={() => setCustomRate(String(preset))}
-                                          className={`px-2 py-0.5 rounded-lg text-xs font-bold font-mono transition-all cursor-pointer border ${
-                                            customRate === String(preset)
-                                              ? 'bg-amber-600 text-white border-transparent shadow'
-                                              : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-amber-50'
-                                          }`}
-                                        >
-                                          ₹{preset}
-                                        </button>
-                                      ))}
-                                    </div>
-                                    <div className="relative">
-                                      <span className="absolute left-3 top-2 text-xs font-bold text-slate-400">₹</span>
-                                      <input
-                                        type="number"
-                                        value={customRate}
-                                        onChange={(e) => setCustomRate(e.target.value)}
-                                        placeholder="Enter custom rate for <1.9cm (e.g. 28)"
-                                        className={`w-full pl-6 pr-3 py-1.5 rounded-xl text-xs font-bold font-mono outline-none ${inputStyle}`}
-                                      />
-                                    </div>
-                                  </motion.div>
-                                ) : (
-                                  <motion.div
-                                    initial={{ opacity: 0, y: -4 }}
-                                    animate={{ opacity: 1, y: 0 }}
-                                    className="p-2.5 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl flex items-center justify-between gap-2"
-                                  >
-                                    <div className="flex items-center gap-2 min-w-0">
-                                      <Sparkles size={14} className="text-emerald-500 shrink-0 animate-pulse" />
-                                      <div className="min-w-0">
-                                        <div className="text-[10px] font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400 truncate">
-                                          Auto-Priced: ₹{autoMeasurementPricing.rate}/kg
-                                        </div>
-                                        <div className="text-[9px] font-bold text-emerald-600/80 dark:text-emerald-400/80 truncate">
-                                          Rule: {autoMeasurementPricing.ruleLabel} ({autoMeasurementPricing.parsedCm} cm)
-                                        </div>
-                                      </div>
-                                    </div>
-                                    {customRate ? (
-                                      <button
-                                        type="button"
-                                        onClick={() => setCustomRate('')}
-                                        className="text-[9px] font-black uppercase text-rose-500 hover:underline cursor-pointer shrink-0"
-                                      >
-                                        Reset Auto
-                                      </button>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        onClick={() => setCustomRate(String(autoMeasurementPricing.rate))}
-                                        className="text-[9px] font-black uppercase text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer shrink-0"
-                                      >
-                                        Custom
-                                      </button>
-                                    )}
-                                  </motion.div>
-                                )}
-                              </AnimatePresence>
-                            )}
-
-                            {/* Dropdown panel for Fabric Type choices hidden behind the icon */}
-                            <AnimatePresence>
-                              {isFabricDropdownOpen && (
-                                <motion.div
-                                  initial={{ opacity: 0, y: -6, scale: 0.98 }}
-                                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                                  exit={{ opacity: 0, y: -6, scale: 0.98 }}
-                                  className="p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl space-y-2 z-20 relative"
-                                >
-                                  <div className="flex items-center justify-between text-[9px] font-black uppercase text-slate-400 pb-1.5 border-b border-slate-100 dark:border-slate-800">
-                                    <span className="flex items-center gap-1">
-                                      <Scissors size={11} className="text-indigo-500" />
-                                      <span>Select Fabric Type</span>
-                                    </span>
-                                    <button
-                                      type="button"
-                                      onClick={() => setIsFabricDropdownOpen(false)}
-                                      className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 text-[9px] font-bold uppercase cursor-pointer"
-                                    >
-                                      ✕ Close
-                                    </button>
-                                  </div>
-                                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                                    {Object.keys(rates).map(type => (
-                                      <button
-                                        key={type}
-                                        type="button"
-                                        onClick={() => {
-                                          setFabric(type);
-                                          setIsFabricDropdownOpen(false);
-                                          if (type !== 'Custom') {
-                                            setTimeout(() => weightInputRef.current?.focus(), 80);
-                                          }
-                                        }}
-                                        className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
-                                          fabric === type
-                                            ? `${styles.primaryBg} text-white border-transparent shadow scale-[1.01] font-bold`
-                                            : `${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-750' : 'bg-slate-50 border-slate-200 hover:bg-white text-slate-700'}`
-                                        }`}
-                                      >
-                                        <div className="font-black text-xs truncate uppercase leading-none">{type}</div>
-                                        <div className="text-[9px] font-mono mt-1 opacity-75">
-                                          {type === 'Custom' ? 'Variable' : `₹${rates[type]}/kg`}
-                                        </div>
-                                      </button>
-                                    ))}
-                                  </div>
-                                </motion.div>
-                              )}
-                            </AnimatePresence>
-                          </div>
-
-                          {/* Custom Fabric inputs inside Left Side */}
-                          <AnimatePresence>
-                            {fabric === 'Custom' && (
-                              <motion.div
-                                initial={{ opacity: 0, height: 0 }}
-                                animate={{ opacity: 1, height: 'auto' }}
-                                exit={{ opacity: 0, height: 0 }}
-                                className="p-4 bg-slate-50 dark:bg-slate-900/50 border border-slate-200/10 rounded-2xl grid grid-cols-1 sm:grid-cols-2 gap-4"
-                              >
-                                <div className="space-y-1">
-                                  <span className="text-[9px] font-black text-slate-400 uppercase tracking-widest block">Custom Fabric Name</span>
-                                  <input
-                                    type="text"
-                                    placeholder="e.g. Rib Special 30s"
-                                    value={customFabricName}
-                                    onChange={(e) => setCustomFabricName(e.target.value)}
-                                    className={`w-full p-2.5 rounded-xl text-xs font-bold outline-none focus:ring-1 focus:ring-indigo-500 ${inputStyle}`}
-                                  />
-                                </div>
-                                <div className="space-y-1">
-                                  <span className="text-[9px] font-black text-slate-400 uppercase tracking-widest block">Custom Rate (₹ per kg)</span>
-                                  <div className="relative">
-                                    <span className="absolute left-3 top-2.5 text-xs text-slate-400 font-bold">₹</span>
-                                    <input
-                                      type="number"
-                                      placeholder="0.00"
-                                      value={customRate}
-                                      onChange={(e) => setCustomRate(e.target.value)}
-                                      className={`w-full pl-6 pr-3 py-2 rounded-xl text-xs font-mono font-bold outline-none focus:ring-1 focus:ring-indigo-500 ${inputStyle}`}
-                                    />
-                                  </div>
-                                </div>
-                              </motion.div>
-                            )}
-                          </AnimatePresence>
-
-                          {/* Historical Rate Suggestions */}
-                          <div className="space-y-2 pt-1">
-                            <div className="flex items-center justify-between">
-                              <span className="text-[9px] font-black uppercase tracking-wider text-indigo-500 dark:text-indigo-400 flex items-center gap-1">
-                                <HistoryIcon size={11} className="text-indigo-500" />
-                                <span>Preferred Rates (Ledger History):</span>
+                    {/* SIMPLE VERTICAL BILL-STYLE FORM */}
+                    <form
+                      onSubmit={(e) => e.preventDefault()}
+                      noValidate
+                      className="p-4 sm:p-6 max-w-xl mx-auto space-y-4"
+                    >
+                      {/* 1. DATE (Top) */}
+                      <div
+                        ref={dateCalendarContainerRef}
+                        className={`relative p-3.5 rounded-2xl border-2 transition-all scroll-mt-24 scroll-mb-40 ${
+                          billFieldError?.field === 'date'
+                            ? 'border-rose-500 bg-rose-500/5 ring-2 ring-rose-500/20'
+                            : focusedBillField === 'date'
+                              ? 'border-indigo-500 bg-indigo-500/5 ring-4 ring-indigo-500/15 shadow-sm'
+                              : theme === 'dark'
+                                ? 'border-slate-800 bg-slate-900/50'
+                                : 'border-slate-200 bg-slate-50/70'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-1.5">
+                          <label
+                            htmlFor="bill-date-input"
+                            className="text-[10px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400 flex items-center gap-1.5"
+                          >
+                            <Calendar size={12} className="text-indigo-500" />
+                            <span>1. Date</span>
+                            {entryDate !== getTodayLocalDateStr() && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-700 dark:text-amber-300 text-[9px] font-black">
+                                Past
                               </span>
-                              {/* Mobile Toggle Button */}
-                              <button
-                                type="button"
-                                onClick={() => setIsMobileRatesOpen(!isMobileRatesOpen)}
-                                className="md:hidden px-2 py-0.5 bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200/50 rounded-lg text-[9px] font-black uppercase text-indigo-600 dark:text-indigo-400 flex items-center gap-1 cursor-pointer"
-                              >
-                                <span>{isMobileRatesOpen ? 'Hide' : 'Show'} ({selectedCustomerRateSuggestions.length})</span>
-                                <ChevronDown size={10} className={`transition-transform duration-200 ${isMobileRatesOpen ? 'rotate-180' : ''}`} />
-                              </button>
-                            </div>
+                            )}
+                          </label>
 
-                            {/* Rates list - auto visible on tablet/desktop (md:block), collapsible on mobile */}
-                            <div className={`${isMobileRatesOpen ? 'block' : 'hidden md:block'} space-y-2 transition-all`}>
-                              {/* Negotiated Special Rate badge if set */}
-                              {selectedCustomer?.customRates && selectedCustomer.customRates[fabric] && (
-                                <div className="flex items-center justify-between bg-amber-500/10 border border-amber-500/20 px-2.5 py-1 rounded-xl text-[10px]">
-                                  <span className="font-bold text-amber-800 dark:text-amber-300 flex items-center gap-1">
-                                    ⭐ Negotiated Rate for {fabric}:
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const specRate = selectedCustomer.customRates![fabric];
-                                      setCustomRate(specRate.toString());
-                                      setTouchRate(specRate.toString());
-                                      showToast(`Applied negotiated rate ₹${specRate}/kg for ${fabric}`, 'info');
-                                    }}
-                                    className="font-mono font-black text-amber-600 dark:text-amber-400 underline cursor-pointer"
-                                  >
-                                    Use ₹{selectedCustomer.customRates[fabric]}/kg
-                                  </button>
-                                </div>
-                              )}
-
-                              {selectedCustomerRateSuggestions.length === 0 ? (
-                                <span className="text-[9px] text-slate-400 italic block">No previous rate entries logged for this client yet</span>
-                              ) : (
-                                <div className="flex flex-wrap gap-1">
-                                  {selectedCustomerRateSuggestions.map((sug, idx) => {
-                                    const isApplied = (fabric === 'Custom' && customRate === sug.rate.toString()) || (touchRate === sug.rate.toString()) || (fabric === sug.fabricType && rates[fabric]?.toString() === sug.rate.toString());
-                                    return (
-                                      <button
-                                        key={`${sug.fabricType}_${sug.rate}_${idx}`}
-                                        type="button"
-                                        onClick={() => {
-                                          if (Object.keys(rates).includes(sug.fabricType)) {
-                                            setFabric(sug.fabricType);
-                                          } else {
-                                            setFabric('Custom');
-                                          }
-                                          setCustomRate(sug.rate.toString());
-                                          setTouchRate(sug.rate.toString());
-                                          showToast(`Applied rate ₹${sug.rate}/kg (${sug.fabricType})`, 'info');
-                                        }}
-                                        className={`px-2.5 py-1 rounded-xl text-[10px] font-bold border transition-all cursor-pointer flex items-center gap-1 ${
-                                          isApplied
-                                            ? 'bg-emerald-600 text-white border-transparent shadow-sm font-black'
-                                            : 'bg-white dark:bg-slate-800 border-indigo-200 dark:border-indigo-900 text-indigo-900 dark:text-indigo-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/40'
-                                        }`}
-                                      >
-                                        <span className="font-mono font-black text-xs">₹{sug.rate}/kg</span>
-                                        <span className="text-[8px] opacity-75 font-mono">({sug.fabricType})</span>
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-
-                          {/* Dynamic Batch Mode selector switch inside Left Side */}
-                          <div className="p-3 bg-slate-50 dark:bg-slate-900/40 border border-slate-200/10 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                            <div>
-                              <span className="text-xs font-black uppercase text-slate-700 dark:text-slate-300 block">Batch Roll Entry Mode</span>
-                              <span className="text-[9px] text-slate-400 block">Type multiple roll weights separated by spaces or commas</span>
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={() => setIsAdvancedBatchOpen(true)}
-                                className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-black uppercase tracking-wider rounded-lg transition-all flex items-center gap-1 cursor-pointer"
-                                title="Open Advanced Batch Entry Page"
-                              >
-                                <Layers size={11} />
-                                <span>Advanced Page</span>
-                              </button>
-                              
-                              <label className="relative inline-flex items-center cursor-pointer select-none shrink-0">
-                                <input 
-                                  type="checkbox" 
-                                  checked={isBatchMode}
-                                  onChange={(e) => setIsBatchMode(e.target.checked)}
-                                  className="sr-only peer"
-                                />
-                                <div className={`w-10 h-6 rounded-full peer bg-slate-200 dark:bg-slate-700 peer-focus:outline-none after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:after:translate-x-full peer-checked:bg-indigo-600`}></div>
-                              </label>
-                            </div>
+                          {/* Small Today / Yesterday buttons */}
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              onClick={() => {
+                                const today = getTodayLocalDateStr();
+                                setEntryDate(today);
+                                setEntryDateText(formatDateToDDMMYYYY(today));
+                                setIsDateCalendarOpen(false);
+                                setBillFieldError(null);
+                              }}
+                              className={`px-2 py-0.5 rounded-lg text-[10px] font-black uppercase tracking-wider border transition-all cursor-pointer ${
+                                entryDate === getTodayLocalDateStr()
+                                  ? 'bg-indigo-600 text-white border-transparent'
+                                  : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-indigo-400'
+                              }`}
+                            >
+                              Today
+                            </button>
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              onClick={() => {
+                                const yest = getYesterdayLocalDateStr();
+                                setEntryDate(yest);
+                                setEntryDateText(formatDateToDDMMYYYY(yest));
+                                setIsDateCalendarOpen(false);
+                                setBillFieldError(null);
+                              }}
+                              className={`px-2 py-0.5 rounded-lg text-[10px] font-black uppercase tracking-wider border transition-all cursor-pointer ${
+                                entryDate === getYesterdayLocalDateStr()
+                                  ? 'bg-amber-600 text-white border-transparent'
+                                  : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-indigo-400'
+                              }`}
+                            >
+                              Yesterday
+                            </button>
                           </div>
                         </div>
 
-                        {/* Right Side: Weight entries */}
-                        <div className="space-y-3 flex flex-col justify-between">
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">2. Weight inputs in kilograms (kg)</label>
-                              
-                              {/* Quick 1-Touch Fine vs Polyester Category Switch */}
-                              <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl border border-slate-200/20 shadow-sm">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setFabric('Fine Fabric');
-                                    setCustomRate('');
-                                  }}
-                                  className={`px-2 py-0.5 rounded-lg text-[9px] font-black uppercase tracking-wider transition-all flex items-center gap-1 cursor-pointer ${
-                                    !fabric.toLowerCase().includes('poly')
-                                      ? 'bg-indigo-600 text-white shadow'
-                                      : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-200'
-                                  }`}
-                                  title="Quick set Fine / Regular Fabric pricing"
-                                >
-                                  <Scissors size={10} />
-                                  <span>Fine</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setFabric('Polyester');
-                                    setCustomRate('');
-                                  }}
-                                  className={`px-2 py-0.5 rounded-lg text-[9px] font-black uppercase tracking-wider transition-all flex items-center gap-1 cursor-pointer ${
-                                    fabric.toLowerCase().includes('poly')
-                                      ? 'bg-purple-600 text-white shadow'
-                                      : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-200'
-                                  }`}
-                                  title="Quick set Polyester Fabric pricing"
-                                >
-                                  <Sparkles size={10} />
-                                  <span>Polyester</span>
-                                </button>
-                              </div>
-                            </div>
-
-                            {isBatchMode && (
-                              <div className="flex bg-slate-100 dark:bg-slate-850 p-0.5 rounded-lg border border-slate-200/5 select-none">
-                                <button
-                                  type="button"
-                                  onClick={() => setBatchInputType('interactive')}
-                                  className={`px-2 py-1 text-[10px] font-black rounded transition-all cursor-pointer ${
-                                    batchInputType === 'interactive'
-                                      ? 'bg-white dark:bg-slate-700 shadow-sm text-indigo-600 dark:text-indigo-400 font-bold'
-                                      : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
-                                  }`}
-                                >
-                                  Touch Pad
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setBatchInputType('text')}
-                                  className={`px-2 py-1 text-[10px] font-black rounded transition-all cursor-pointer ${
-                                    batchInputType === 'text'
-                                      ? 'bg-white dark:bg-slate-700 shadow-sm text-indigo-600 dark:text-indigo-400 font-bold'
-                                      : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
-                                  }`}
-                                >
-                                  Text Area
-                                </button>
-                              </div>
-                            )}
+                        <div className="flex items-center gap-2">
+                          <div className="relative flex-1">
+                            <input
+                              id="bill-date-input"
+                              ref={dateInputRef}
+                              type="text"
+                              enterKeyHint="next"
+                              value={entryDateText}
+                              placeholder="DD/MM/YYYY or 27 or 27/11"
+                              onFocus={(e) => {
+                                setFocusedBillField('date');
+                                e.currentTarget.select();
+                                e.currentTarget.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                              }}
+                              onBlur={() => {
+                                setFocusedBillField(prev => (prev === 'date' ? null : prev));
+                                if (entryDateText.trim()) {
+                                  const parsed = parseSmartDateInput(entryDateText);
+                                  if (parsed) {
+                                    const todayStr = getTodayLocalDateStr();
+                                    const clamped = parsed > todayStr ? todayStr : parsed;
+                                    setEntryDate(clamped);
+                                    setEntryDateText(formatDateToDDMMYYYY(clamped));
+                                    if (billFieldError?.field === 'date') setBillFieldError(null);
+                                  }
+                                }
+                              }}
+                              onChange={(e) => {
+                                setEntryDateText(e.target.value);
+                                if (billFieldError?.field === 'date') setBillFieldError(null);
+                              }}
+                              onKeyDown={(e) => handleBillFieldKeyDown('date', e)}
+                              className={`w-full pl-3 pr-10 py-2.5 rounded-xl font-mono text-base font-black outline-none ${inputStyle}`}
+                            />
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              onClick={() => setIsDateCalendarOpen(prev => !prev)}
+                              className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-indigo-500 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 transition-colors cursor-pointer"
+                              title="Pick from calendar"
+                            >
+                              <Calendar size={17} />
+                            </button>
                           </div>
-                          
-                          {!isBatchMode ? (
-                            <div className="relative flex-1 flex flex-col items-center justify-center min-h-[140px]">
-                              <input 
-                                ref={weightInputRef}
-                                type="text"
-                                inputMode="decimal"
-                                value={weight}
-                                onChange={(e) => handleWeightChange(e.target.value)}
-                                placeholder="0.00"
-                                className="w-full h-full min-h-[120px] bg-yellow-500/10 py-6 rounded-2xl text-6xl font-mono text-center border-2 border-yellow-500/20 text-slate-800 dark:text-yellow-400 outline-none focus:border-yellow-500 transition-all"
-                              />
-                              <span className="absolute top-4 right-6 font-black text-yellow-500/30 text-lg uppercase font-mono">KG</span>
-                            </div>
-                          ) : batchInputType === 'interactive' ? (
-                            <div className="space-y-4 flex-1">
-                              {/* Quick Touch Interactive Grid */}
-                              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-                                
-                                {/* Touch Keypad & Setting Panel */}
-                                <div className="space-y-2.5 bg-slate-50 dark:bg-slate-900/40 p-3 rounded-2xl border border-slate-200/5">
-                                  {/* Weight Monitor & Quick Fabric Switch */}
-                                  <div className="flex items-center justify-between bg-white dark:bg-slate-800 p-2 rounded-xl border border-slate-200/10 shadow-sm gap-2">
-                                    <div className="min-w-0">
-                                      <span className="text-[9px] font-black uppercase text-slate-400 block">Punched Weight:</span>
-                                      <div className="flex items-baseline gap-1">
-                                        <span className="text-xl font-black font-mono text-indigo-600 dark:text-indigo-400">
-                                          {touchWeight || '0.00'}
-                                        </span>
-                                        <span className="text-[9px] font-bold text-slate-400">KG</span>
-                                      </div>
-                                    </div>
+                        </div>
 
-                                    {/* Touch Pad Fabric Switch */}
-                                    <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-900 p-0.5 rounded-lg border border-slate-200/20 shrink-0">
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setFabric('Fine Fabric');
-                                          setCustomRate('');
-                                        }}
-                                        className={`px-2 py-1 rounded text-[8px] font-black uppercase tracking-wider transition-all flex items-center gap-1 cursor-pointer ${
-                                          !fabric.toLowerCase().includes('poly')
-                                            ? 'bg-indigo-600 text-white shadow'
-                                            : 'text-slate-400 hover:text-slate-200'
-                                        }`}
-                                      >
-                                        <Scissors size={10} />
-                                        <span>Fine</span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setFabric('Polyester');
-                                          setCustomRate('');
-                                        }}
-                                        className={`px-2 py-1 rounded text-[8px] font-black uppercase tracking-wider transition-all flex items-center gap-1 cursor-pointer ${
-                                          fabric.toLowerCase().includes('poly')
-                                            ? 'bg-purple-600 text-white shadow'
-                                            : 'text-slate-400 hover:text-slate-200'
-                                        }`}
-                                      >
-                                        <Sparkles size={10} />
-                                        <span>Poly</span>
-                                      </button>
-                                    </div>
-                                  </div>
+                        {billFieldError?.field === 'date' && (
+                          <p className="mt-1.5 text-xs font-bold text-rose-600 dark:text-rose-400">
+                            {billFieldError.message}
+                          </p>
+                        )}
 
-                                  {/* Keypad Layout */}
-                                  <div className="grid grid-cols-3 gap-1">
-                                    {['7', '8', '9', '4', '5', '6', '1', '2', '3', '0', '.', 'Bksp'].map((key) => {
-                                      let keyLabel: React.ReactNode = key;
-                                      if (key === 'Bksp') keyLabel = <Delete size={14} className="mx-auto text-slate-500" />;
-                                      return (
-                                        <button
-                                          key={key}
-                                          type="button"
-                                          onClick={() => handleKeypadPress(key)}
-                                          className="py-1.5 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 active:bg-indigo-50 rounded-lg text-xs font-mono font-black border border-slate-200/10 transition-colors shadow-sm cursor-pointer flex items-center justify-center text-slate-800 dark:text-slate-200"
-                                        >
-                                          {keyLabel}
-                                        </button>
-                                      );
-                                    })}
-                                    <button
-                                      type="button"
-                                      onClick={() => handleKeypadPress('Clear')}
-                                      className="col-span-3 py-1 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-400 rounded-md text-[9px] font-black uppercase tracking-wider transition-colors border border-slate-200/5 cursor-pointer"
-                                    >
-                                      Clear Input
-                                    </button>
-                                  </div>
+                        {isDateCalendarOpen && (
+                          <div className="mt-2">
+                            <CustomDatePicker
+                              value={entryDate}
+                              maxDate={getTodayLocalDateStr()}
+                              onChange={(newDate) => {
+                                setEntryDate(newDate);
+                                setEntryDateText(formatDateToDDMMYYYY(newDate));
+                                setIsDateCalendarOpen(false);
+                                setBillFieldError(null);
+                                focusBillField('weight');
+                              }}
+                              className="w-full"
+                            />
+                          </div>
+                        )}
+                      </div>
 
-                                  {/* Quick Presets */}
-                                  <div className="space-y-0.5">
-                                    <span className="text-[8px] font-black uppercase tracking-wider text-slate-400 block">Quick Weight Presets:</span>
-                                    <div className="grid grid-cols-5 gap-1">
-                                      {['5', '10', '15', '20', '25'].map((pres) => (
-                                        <button
-                                          key={pres}
-                                          type="button"
-                                          onClick={() => setTouchWeight(pres)}
-                                          className="py-0.5 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 dark:hover:bg-indigo-900/60 rounded text-[9px] font-black text-indigo-600 dark:text-indigo-400 transition-colors cursor-pointer"
-                                        >
-                                          +{pres}k
-                                        </button>
-                                      ))}
-                                    </div>
-                                  </div>
+                      {/* 2. WEIGHT (kg) — Large, clear number field */}
+                      <div
+                        className={`p-4 rounded-2xl border-2 transition-all scroll-mt-24 scroll-mb-40 ${
+                          billFieldError?.field === 'weight'
+                            ? 'border-rose-500 bg-rose-500/5 ring-2 ring-rose-500/20'
+                            : focusedBillField === 'weight'
+                              ? 'border-indigo-500 bg-indigo-500/5 ring-4 ring-indigo-500/15 shadow-sm'
+                              : theme === 'dark'
+                                ? 'border-slate-800 bg-slate-900/50'
+                                : 'border-slate-200 bg-white'
+                        }`}
+                      >
+                        <label
+                          htmlFor="bill-weight-input"
+                          className="text-[10px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400 block mb-2"
+                        >
+                          2. Weight (kg)
+                        </label>
+                        <div className="relative">
+                          <input
+                            id="bill-weight-input"
+                            ref={weightInputRef}
+                            type="number"
+                            step="any"
+                            min="0"
+                            inputMode="decimal"
+                            enterKeyHint="next"
+                            value={weight}
+                            placeholder="0.00"
+                            onFocus={(e) => {
+                              setFocusedBillField('weight');
+                              e.currentTarget.select();
+                              e.currentTarget.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                            }}
+                            onBlur={() => setFocusedBillField(prev => (prev === 'weight' ? null : prev))}
+                            onWheel={(e) => e.currentTarget.blur()}
+                            onChange={(e) => handleWeightChange(e.target.value)}
+                            onKeyDown={(e) => handleBillFieldKeyDown('weight', e)}
+                            className="w-full py-4 px-4 pr-14 rounded-2xl text-4xl sm:text-5xl font-mono font-black text-center bg-yellow-500/10 border border-yellow-500/25 text-slate-900 dark:text-yellow-300 outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                          />
+                          <span className="absolute right-4 top-1/2 -translate-y-1/2 font-mono font-black text-sm uppercase text-slate-400">
+                            kg
+                          </span>
+                        </div>
+                        {billFieldError?.field === 'weight' && (
+                          <p className="mt-1.5 text-xs font-bold text-rose-600 dark:text-rose-400 text-center">
+                            {billFieldError.message}
+                          </p>
+                        )}
+                      </div>
 
-                                  {/* Measurement selection */}
-                                  <div className="space-y-0.5">
-                                    <span className="text-[8px] font-black uppercase tracking-wider text-slate-400 block">Roll Measurement / Width:</span>
-                                    <div className="flex flex-wrap gap-1">
-                                      {(fabric === 'Collar' ? cmMeasurements : inchMeasurements).map((m) => (
-                                        <button
-                                          key={m}
-                                          type="button"
-                                          onClick={() => setTouchMeasurement(m)}
-                                          className={`px-1.5 py-0.5 rounded text-[8px] font-black border transition-all cursor-pointer ${
-                                            touchMeasurement === m
-                                              ? 'bg-indigo-600 text-white border-transparent shadow-sm'
-                                              : 'bg-white dark:bg-slate-800 border-slate-200/10 text-slate-600 dark:text-slate-400 hover:bg-slate-50'
-                                          }`}
-                                        >
-                                          {m}
-                                        </button>
-                                      ))}
-                                    </div>
-                                  </div>
+                      {/* THIN SEPARATION LINE (Traditional Bill Divider) */}
+                      <hr className="border-0 border-t border-slate-200 dark:border-slate-700/80 my-1" />
 
-                                  {/* Price Override */}
-                                  <div className="space-y-1">
-                                    <div className="flex items-center justify-between">
-                                      <span className="text-[8px] font-black uppercase tracking-wider text-slate-400 block">Price Selection (Rate/kg):</span>
-                                    </div>
-                                    <div className="grid grid-cols-2 gap-1">
-                                      <button
-                                        type="button"
-                                        onClick={() => setTouchRate('')}
-                                        className={`py-1 px-2 rounded-lg text-[8px] font-black border transition-all text-left flex items-center justify-between cursor-pointer ${
-                                          !touchRate
-                                            ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20 font-black'
-                                            : 'bg-white dark:bg-slate-800 border-slate-200/10 text-slate-600 dark:text-slate-400'
-                                        }`}
-                                      >
-                                        <span>Default Rate</span>
-                                        <span className="font-mono">₹{currentRate}</span>
-                                      </button>
-                                      <div className="relative">
-                                        <span className="absolute left-1.5 top-1 text-[8px] font-black text-slate-400">₹</span>
-                                        <input
-                                          type="number"
-                                          placeholder="Custom ₹"
-                                          value={touchRate}
-                                          onChange={(e) => setTouchRate(e.target.value)}
-                                          className="w-full pl-3.5 pr-1 py-1 bg-white dark:bg-slate-800 border border-slate-200/10 rounded-lg text-[8px] font-mono font-black outline-none text-slate-800 dark:text-slate-100"
-                                        />
-                                      </div>
-                                    </div>
+                      {/* 3. MEASUREMENT (cm / inch) */}
+                      <div
+                        className={`p-3.5 rounded-2xl border-2 transition-all scroll-mt-24 scroll-mb-40 ${
+                          focusedBillField === 'measurement'
+                            ? 'border-indigo-500 bg-indigo-500/5 ring-4 ring-indigo-500/15 shadow-sm'
+                            : theme === 'dark'
+                              ? 'border-slate-800 bg-slate-900/50'
+                              : 'border-slate-200 bg-slate-50/70'
+                        }`}
+                      >
+                        <label
+                          htmlFor="bill-measurement-input"
+                          className="text-[10px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400 block mb-1.5"
+                        >
+                          3. Measurement (cm / inch)
+                        </label>
+                        <input
+                          id="bill-measurement-input"
+                          ref={measurementInputRef}
+                          type="text"
+                          inputMode="decimal"
+                          enterKeyHint="next"
+                          value={specification}
+                          placeholder="e.g. 2.8"
+                          onFocus={(e) => {
+                            setFocusedBillField('measurement');
+                            e.currentTarget.select();
+                            e.currentTarget.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                          }}
+                          onBlur={() => setFocusedBillField(prev => (prev === 'measurement' ? null : prev))}
+                          onChange={(e) => setSpecification(e.target.value)}
+                          onKeyDown={(e) => handleBillFieldKeyDown('measurement', e)}
+                          className={`w-full px-3.5 py-2.5 rounded-xl font-mono text-lg font-bold outline-none ${inputStyle}`}
+                        />
+                      </div>
 
-                                    {/* Touch Pad Recent Rate Chips */}
-                                    {selectedCustomerRateSuggestions.length > 0 && (
-                                      <div className="flex flex-wrap gap-1 pt-0.5">
-                                        {selectedCustomerRateSuggestions.slice(0, 4).map((sug, idx) => (
-                                          <button
-                                            key={`tp_${sug.rate}_${idx}`}
-                                            type="button"
-                                            onClick={() => setTouchRate(sug.rate.toString())}
-                                            className={`px-1.5 py-0.5 rounded text-[8px] font-mono font-black border cursor-pointer transition-all ${
-                                              touchRate === sug.rate.toString()
-                                                ? 'bg-emerald-600 text-white border-transparent'
-                                                : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200/10 hover:bg-indigo-50 dark:hover:bg-slate-700'
-                                            }`}
-                                          >
-                                            ₹{sug.rate} ({sug.fabricType.slice(0, 5)})
-                                          </button>
-                                        ))}
-                                      </div>
-                                    )}
-                                  </div>
-
-                                  {/* Add/Update Button */}
-                                  <button
-                                    type="button"
-                                    onClick={handleAddTouchRoll}
-                                    className={`w-full py-2 rounded-lg text-white font-black text-[10px] uppercase tracking-wider transition-all flex items-center justify-center gap-1 shadow-sm cursor-pointer ${
-                                      activeItemIndex !== null ? 'bg-amber-600 hover:bg-amber-700' : 'bg-indigo-600 hover:bg-indigo-700'
-                                    }`}
-                                  >
-                                    {activeItemIndex !== null ? <Check size={11} /> : <Plus size={11} />}
-                                    <span>{activeItemIndex !== null ? `Save Roll #${activeItemIndex + 1}` : 'Add Roll to Batch'}</span>
-                                  </button>
+                      {/* 4. RATE (Automatic, read-only text — tap to override for this entry only) + AMOUNT */}
+                      <div
+                        className={`p-4 rounded-2xl border-2 transition-all space-y-3 scroll-mt-24 scroll-mb-40 ${
+                          billFieldError?.field === 'rate'
+                            ? 'border-rose-500 bg-rose-500/5 ring-2 ring-rose-500/20'
+                            : focusedBillField === 'rate'
+                              ? 'border-emerald-500 bg-emerald-500/10 ring-4 ring-emerald-500/20 shadow-sm'
+                              : theme === 'dark'
+                                ? 'border-emerald-900/40 bg-emerald-950/20'
+                                : 'border-emerald-200/80 bg-emerald-50/60'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          {!isEditingEntryRate ? (
+                            <div
+                              ref={rateBoxRef}
+                              role="button"
+                              tabIndex={0}
+                              onFocus={(e) => {
+                                setFocusedBillField('rate');
+                                e.currentTarget.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                              }}
+                              onBlur={() => setFocusedBillField(prev => (prev === 'rate' ? null : prev))}
+                              onClick={() => {
+                                setIsEditingEntryRate(true);
+                                setEntryRateOverride(String(effectiveEntryRate));
+                                setTimeout(() => {
+                                  rateOverrideInputRef.current?.focus();
+                                  rateOverrideInputRef.current?.select();
+                                  rateOverrideInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                }, 20);
+                              }}
+                              onKeyDown={(e) => handleBillFieldKeyDown('rate', e)}
+                              className="flex-1 flex items-center justify-between gap-2 px-3 py-2 rounded-xl cursor-pointer outline-none bg-white/70 dark:bg-slate-900/60 border border-emerald-200/70 dark:border-emerald-800/50 hover:border-emerald-400 transition-colors"
+                              title="Tap to change rate for this entry only, or press Enter to save"
+                            >
+                              <div>
+                                <div className="text-base sm:text-lg font-mono font-black text-slate-900 dark:text-white">
+                                  Rate: Rs {effectiveEntryRate}/kg
                                 </div>
-
-                                {/* Live Rolls Feed */}
-                                <div className="flex flex-col justify-between bg-slate-50 dark:bg-slate-900/40 p-3 rounded-2xl border border-slate-200/5 min-h-[180px]">
-                                  <div className="space-y-1.5">
-                                    <div className="flex justify-between items-center pb-1 border-b border-slate-200/10">
-                                      <span className="text-[9px] font-black uppercase text-slate-400">Added rolls ({draftBatchItems.length})</span>
-                                      {draftBatchItems.length > 0 && (
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setDraftBatchItems([]);
-                                            setActiveItemIndex(null);
-                                            showToast('Cleared all rolls.', 'info');
-                                          }}
-                                          className="text-[8px] font-black text-rose-500 hover:underline cursor-pointer"
-                                        >
-                                          Clear All
-                                        </button>
-                                      )}
-                                    </div>
-
-                                    {draftBatchItems.length === 0 ? (
-                                      <div className="text-center py-8 text-slate-400 space-y-1">
-                                        <Layers size={18} className="mx-auto opacity-20" />
-                                        <div className="text-[10px] font-bold">No rolls added yet</div>
-                                        <div className="text-[8px]">Enter weight and touch button to build your batch</div>
-                                      </div>
-                                    ) : (
-                                      <div className="max-h-[140px] overflow-y-auto space-y-1 pr-1">
-                                        {draftBatchItems.map((item, sidx) => {
-                                          const itemRate = item.rate ?? currentRate;
-                                          const itemCost = item.weight * itemRate;
-                                          const isEditingThis = activeItemIndex === sidx;
-                                          return (
-                                            <div
-                                              key={item.id || sidx}
-                                              onClick={() => handleEditTouchRoll(sidx)}
-                                              className={`p-1.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between text-[11px] font-mono font-bold ${
-                                                isEditingThis
-                                                  ? 'bg-amber-500/10 dark:bg-amber-500/20 border-amber-500 text-amber-800 dark:text-amber-300 ring-1 ring-amber-500'
-                                                  : 'bg-white dark:bg-slate-800 border-slate-200/10 hover:border-indigo-500/40 text-slate-700 dark:text-slate-300'
-                                              }`}
-                                            >
-                                              <div className="flex items-center gap-1">
-                                                <span className="text-[8px] bg-indigo-50 dark:bg-indigo-950 text-indigo-600 px-1 py-0.5 rounded">
-                                                  #{sidx + 1}
-                                                </span>
-                                                <div className="text-left leading-tight">
-                                                  <div className="font-black text-slate-900 dark:text-slate-100 text-xs">{item.weight.toFixed(2)} kg</div>
-                                                  <div className="text-[8px] text-slate-400 font-semibold">
-                                                    W: {item.measurement || 'None'} | @₹{itemRate}
-                                                  </div>
-                                                </div>
-                                              </div>
-
-                                              <div className="flex items-center gap-1.5">
-                                                <span className="text-slate-900 dark:text-white font-black text-xs">₹{itemCost.toLocaleString()}</span>
-                                                <button
-                                                  type="button"
-                                                  onClick={(e) => handleDeleteTouchRoll(sidx, e)}
-                                                  className="p-0.5 text-slate-400 hover:text-rose-500 rounded hover:bg-rose-50 dark:hover:bg-rose-950/20 transition-colors cursor-pointer"
-                                                >
-                                                  <X size={10} />
-                                                </button>
-                                              </div>
-                                            </div>
-                                          );
-                                        })}
-                                      </div>
-                                    )}
-                                  </div>
-
-                                  {draftBatchItems.length > 0 && (
-                                    <div className="mt-2 pt-1.5 border-t border-slate-200/10 text-[9px] space-y-0.5">
-                                      <div className="flex justify-between text-slate-400 font-semibold">
-                                        <span>Total Weight:</span>
-                                        <span className="font-bold font-mono text-slate-800 dark:text-white">{batchWeightSum.toFixed(2)} kg</span>
-                                      </div>
-                                      <div className="flex justify-between font-black text-xs text-slate-800 dark:text-white border-t border-dashed border-slate-200/10 pt-1">
-                                        <span>Total Amount:</span>
-                                        <span className="text-emerald-600 dark:text-emerald-400 font-mono">₹{interactiveBatchAmountSum.toLocaleString()}</span>
-                                      </div>
-                                    </div>
-                                  )}
+                                <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                                  {entryRateOverride.trim() !== ''
+                                    ? 'Custom rate (this entry only)'
+                                    : autoMeasurementPricing
+                                      ? `Auto: ${autoMeasurementPricing.ruleLabel}`
+                                      : `Active rate (${fabric})`}
+                                  {' • Tap to change'}
                                 </div>
-
                               </div>
+                              <span className="text-[10px] font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-400 shrink-0">
+                                Enter ↵ Save
+                              </span>
                             </div>
                           ) : (
-                            <div className="space-y-3 flex-1 flex flex-col justify-between">
-                              <div className="relative flex-1">
-                                <textarea
-                                  value={batchRawInput}
-                                  onChange={(e) => setBatchRawInput(e.target.value)}
-                                  placeholder="Type weights e.g.: 10.2, 14.5, 9.8, 12"
-                                  className={`w-full p-4 h-full min-h-[120px] font-mono font-bold text-sm rounded-2xl outline-none focus:ring-1 focus:ring-indigo-500 ${inputStyle}`}
-                                />
-                                
-                                {/* Batch Floor Voice Dictation Simulator */}
-                                <button
-                                  type="button"
-                                  onClick={() => setIsVoiceEntryModalOpen(true)}
-                                  className="absolute right-3 bottom-3 p-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 rounded-xl border border-slate-200/10 text-slate-400 hover:text-indigo-600 transition-all flex items-center gap-1 text-[9px] font-black uppercase tracking-wider cursor-pointer"
-                                >
-                                  <Mic size={12} />
-                                  <span>Voice Input</span>
-                                </button>
-                              </div>
-
-                              {/* Batch live math outputs */}
-                              {parsedBatchWeights.length > 0 && (
-                                <div className="p-3 bg-indigo-50 dark:bg-indigo-950/20 border border-indigo-100 dark:border-indigo-900/40 rounded-xl text-xs space-y-1 text-slate-700 dark:text-slate-300">
-                                  <div className="font-bold flex justify-between">
-                                    <span>Parsed Roll Weights count:</span>
-                                    <span className="font-mono text-indigo-600 dark:text-indigo-400">{parsedBatchWeights.length} rolls</span>
-                                  </div>
-                                  <div className="font-mono text-[10px] text-slate-400 break-all leading-relaxed">
-                                    [{parsedBatchWeights.join(' kg + ')} kg]
-                                  </div>
-                                  <div className="font-black flex justify-between border-t border-slate-200/10 pt-1 text-sm mt-1">
-                                    <span>Total Fabric Weight:</span>
-                                    <span className="font-mono">{batchWeightSum.toFixed(2)} kg</span>
-                                  </div>
-                                </div>
-                              )}
+                            <div className="flex-1 flex items-center gap-2">
+                              <span className="text-sm font-black text-slate-600 dark:text-slate-300 shrink-0">
+                                Rate: Rs
+                              </span>
+                              <input
+                                ref={rateOverrideInputRef}
+                                type="number"
+                                step="any"
+                                min="0"
+                                inputMode="decimal"
+                                enterKeyHint="done"
+                                value={entryRateOverride}
+                                onFocus={(e) => {
+                                  setFocusedBillField('rate');
+                                  e.currentTarget.select();
+                                  e.currentTarget.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                }}
+                                onBlur={() => {
+                                  setFocusedBillField(prev => (prev === 'rate' ? null : prev));
+                                  setIsEditingEntryRate(false);
+                                }}
+                                onWheel={(e) => e.currentTarget.blur()}
+                                onChange={(e) => {
+                                  setEntryRateOverride(e.target.value);
+                                  if (billFieldError?.field === 'rate') setBillFieldError(null);
+                                }}
+                                onKeyDown={(e) => handleBillFieldKeyDown('rate', e)}
+                                className={`w-28 px-3 py-1.5 rounded-xl font-mono text-lg font-black outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${inputStyle}`}
+                              />
+                              <span className="text-xs font-bold text-slate-400">/kg (this entry)</span>
                             </div>
                           )}
                         </div>
 
-                      </div>
+                        {billFieldError?.field === 'rate' && (
+                          <p className="text-xs font-bold text-rose-600 dark:text-rose-400">
+                            {billFieldError.message}
+                          </p>
+                        )}
 
-                      {/* Step 3: Specs, priority tagging, and note */}
-                      <div className="space-y-3">
-                        {/* Specification & Measurement Matrix Section */}
-                        <div className="space-y-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
-                              Measurement (CM/Inch) / Specification
-                            </label>
-                            
-                            {/* Matrix Toggle Button for Mobile (< md) */}
-                            <button
-                              type="button"
-                              onClick={() => setIsMobileMatrixOpen(!isMobileMatrixOpen)}
-                              className="md:hidden px-2.5 py-1 rounded-lg text-[9px] font-black uppercase tracking-wider flex items-center gap-1 border transition-all cursor-pointer bg-slate-100 dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 border-slate-200 dark:border-slate-700"
-                            >
-                              <Ruler size={11} />
-                              <span>{isMobileMatrixOpen ? 'Hide Matrix' : 'Sizes Matrix'}</span>
-                              <ChevronDown size={10} className={`transition-transform duration-200 ${isMobileMatrixOpen ? 'rotate-180' : ''}`} />
-                            </button>
-                          </div>
-
-                          <input 
-                            type="text"
-                            value={specification}
-                            onChange={(e) => setSpecification(e.target.value)}
-                            placeholder="e.g. 22 cm"
-                            className={`w-full p-3 rounded-xl outline-none text-sm font-bold ${inputStyle}`}
-                          />
-                          
-                          {/* Matrix and Preferred Widths - Always visible on tablet/desktop (md:block), collapsible on mobile */}
-                          <div className={`${isMobileMatrixOpen ? 'block' : 'hidden md:block'} space-y-3 mt-2`}>
-                            {/* 1. Customer's historical suggestions */}
-                            <div className="space-y-1">
-                              <div className="flex items-center justify-between">
-                                <span className="text-[9px] font-black uppercase tracking-wider text-indigo-500 dark:text-indigo-400 flex items-center gap-1">
-                                  <span>Preferred Widths (Ledger History):</span>
-                                </span>
-                                {selectedCustomerSuggestions.length > 0 && (
-                                  <span className="text-[8px] text-slate-400 dark:text-slate-500 font-medium animate-pulse">
-                                    💡 Hold to remove
-                                  </span>
-                                )}
-                              </div>
-                              {selectedCustomerSuggestions.length === 0 ? (
-                                <span className="text-[9px] text-slate-400 italic block">No previous measurements for this client yet</span>
-                              ) : (
-                                <div className="flex flex-wrap gap-1">
-                                  {selectedCustomerSuggestions.map((m, idx) => {
-                                    const handleStart = () => {
-                                      longPressTriggeredRef.current = false;
-                                      longPressTimerRef.current = setTimeout(() => {
-                                        longPressTriggeredRef.current = true;
-                                        if (navigator.vibrate) {
-                                          navigator.vibrate(50);
-                                        }
-                                        handleRemoveSpec(selectedCustomerId, m);
-                                      }, 600);
-                                    };
-
-                                    const handleEnd = () => {
-                                      if (longPressTimerRef.current) {
-                                        clearTimeout(longPressTimerRef.current);
-                                      }
-                                    };
-
-                                    const handleClick = (e: React.MouseEvent) => {
-                                      if (longPressTriggeredRef.current) {
-                                        e.preventDefault();
-                                        e.stopPropagation();
-                                        return;
-                                      }
-                                      setSpecification(m);
-                                    };
-
-                                    return (
-                                      <button
-                                        key={m}
-                                        type="button"
-                                        onMouseDown={handleStart}
-                                        onTouchStart={handleStart}
-                                        onMouseUp={handleEnd}
-                                        onTouchEnd={handleEnd}
-                                        onMouseLeave={handleEnd}
-                                        onClick={handleClick}
-                                        className={`px-2 py-0.5 rounded-lg text-[9px] font-bold border transition-all cursor-pointer select-none active:scale-95 ${
-                                          specification === m
-                                            ? 'bg-emerald-600 text-white border-transparent shadow'
-                                            : theme === 'dark'
-                                              ? 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
-                                              : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                                        }`}
-                                        title="Long press to remove this suggestion"
-                                      >
-                                        <span className="text-[7px] text-emerald-500 mr-0.5 font-black">#{idx + 1}</span>
-                                        {m}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              )}
+                        {/* AMOUNT (Weight x Rate) — Large Read-Only Text + Save Button */}
+                        <div className="pt-2 border-t border-emerald-200/70 dark:border-emerald-900/50 flex flex-wrap items-center justify-between gap-3">
+                          <div>
+                            <div className="text-[10px] font-black uppercase tracking-widest text-emerald-700 dark:text-emerald-400">
+                              Amount
                             </div>
-
-                            {/* 2. Fabric Measurement Matrix Grid with Tab selectors */}
-                            <div className="p-3 rounded-2xl border border-slate-200/5 dark:border-slate-800/60 bg-slate-100/40 dark:bg-slate-950/40 space-y-2">
-                              <div className="flex items-center justify-between">
-                                <span className="text-[9px] font-black uppercase tracking-wider text-slate-500 block">
-                                  Fabric Measurement Matrix:
-                                </span>
-                                
-                                {/* Toggle between Inch & CM */}
-                                <div className="flex bg-slate-200/50 dark:bg-slate-900 p-0.5 rounded-lg border border-slate-300/10">
-                                  {(['inch', 'cm'] as const).map(tab => (
-                                    <button
-                                      key={tab}
-                                      type="button"
-                                      onClick={() => setMainMatrixTab(tab)}
-                                      className={`px-2 py-0.5 rounded-md text-[8px] font-black uppercase tracking-wider transition-all cursor-pointer ${
-                                        mainMatrixTab === tab
-                                          ? 'bg-indigo-600 text-white'
-                                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                                      }`}
-                                    >
-                                      {tab === 'inch' ? 'Inch (Dia)' : 'CM (Collar)'}
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-
-                              {/* Matrix Grid */}
-                              <div className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-4 gap-1">
-                                {(mainMatrixTab === 'inch' ? inchMeasurements : cmMeasurements).map(cm => (
-                                  <button
-                                    key={cm}
-                                    type="button"
-                                    onClick={() => setSpecification(cm)}
-                                    className={`py-1 rounded-lg text-[9px] font-black text-center border transition-all cursor-pointer ${
-                                      specification === cm
-                                        ? `${styles.primaryBg} text-white border-transparent shadow`
-                                        : theme === 'dark'
-                                          ? 'bg-slate-900 border-slate-800 text-slate-400 hover:bg-slate-800'
-                                          : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                                    }`}
-                                  >
-                                    {cm.replace(' inch', '"').replace(' cm', ' cm')}
-                                  </button>
-                                ))}
-                              </div>
+                            <div className="text-3xl sm:text-4xl font-mono font-black text-emerald-800 dark:text-emerald-300 leading-tight">
+                              Rs {Math.round(calculateTotal()).toLocaleString('en-IN')}
+                            </div>
+                            <div className="text-[11px] font-mono text-emerald-700/80 dark:text-emerald-400/80">
+                              {(parseFloat(weight) || 0).toFixed(2)} kg × Rs {effectiveEntryRate}/kg
                             </div>
                           </div>
-                        </div>
 
-                        {/* Priority Tagging & Production Note Section */}
-                        <div className="space-y-2">
-                          {/* On Mobile: Toggle Header for Extras */}
                           <button
                             type="button"
-                            onClick={() => setIsMobileExtrasOpen(!isMobileExtrasOpen)}
-                            className="md:hidden w-full p-2.5 bg-slate-50 dark:bg-slate-900/60 border border-slate-200/20 rounded-xl flex items-center justify-between text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
+                            tabIndex={-1}
+                            onClick={handleSaveTransaction}
+                            disabled={effectiveEntryRate <= 0 || !weight || parseFloat(weight) <= 0}
+                            className={`px-6 py-3.5 text-white rounded-2xl font-black text-sm shadow-lg uppercase tracking-wider disabled:bg-slate-300 dark:disabled:bg-slate-800 disabled:text-slate-500 disabled:shadow-none active:scale-95 transition-all flex items-center justify-center gap-2 border-b-4 cursor-pointer ${styles.primaryBg} ${styles.primaryHover} ${styles.primaryBorder}`}
                           >
-                            <span className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-slate-500">
-                              <Tag size={12} className="text-indigo-500" />
-                              <span>Priority Tag & Production Note</span>
-                              {(txTag === 'Urgent' || note) && (
-                                <span className="px-1.5 py-0.5 bg-indigo-600 text-white text-[8px] font-black rounded-full uppercase">Set</span>
-                              )}
-                            </span>
-                            <ChevronDown size={12} className={`transition-transform duration-200 ${isMobileExtrasOpen ? 'rotate-180' : ''}`} />
+                            <Save size={16} />
+                            <span>Save Entry</span>
                           </button>
-
-                          {/* Extras content - visible on md: (tablet/desktop) OR when isMobileExtrasOpen on mobile */}
-                          <div className={`${isMobileExtrasOpen ? 'block' : 'hidden md:block'} space-y-3`}>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                              <div className="space-y-1.5">
-                                <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">Urgency priority tag</label>
-                                <div className="grid grid-cols-2 gap-2">
-                                  {(['Regular', 'Urgent'] as const).map(tag => (
-                                    <button
-                                      key={tag}
-                                      type="button"
-                                      onClick={() => setTxTag(tag)}
-                                      className={`py-2 rounded-xl border text-xs font-black uppercase tracking-wider transition-all cursor-pointer ${
-                                        txTag === tag
-                                          ? tag === 'Urgent' ? 'bg-rose-500 text-white border-transparent' : `${styles.primaryBg} text-white border-transparent`
-                                          : `${theme === 'dark' ? 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-300' : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-white'}`
-                                        }`}
-                                    >
-                                      {tag}
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-
-                              <div className="space-y-1.5">
-                                <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">Production note</label>
-                                <input 
-                                  type="text"
-                                  value={note}
-                                  onChange={(e) => setNote(e.target.value)}
-                                  placeholder="e.g. 22cm collar targets details"
-                                  className={`w-full p-2.5 rounded-xl outline-none text-xs ${inputStyle}`}
-                                />
-                              </div>
-                            </div>
-                          </div>
                         </div>
                       </div>
+                    </form>
 
-                      {/* Live math estimations and save triggers */}
-                      <div className="pt-2 grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
-                        <div className="p-4 bg-emerald-50 dark:bg-emerald-950/20 rounded-2xl border border-emerald-100 dark:border-emerald-900/40">
-                          <div className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-widest mb-0.5">Estimated Invoiced Amount</div>
-                          <div className="text-3xl font-black text-emerald-800 dark:text-emerald-300 font-mono">₹{calculateTotal().toLocaleString()}</div>
-                          <div className="text-[10px] text-emerald-600 font-mono mt-0.5">
-                            {isBatchMode ? (
-                              <span>{batchWeightSum.toFixed(2)} kg × ₹{currentRate}/kg</span>
+                    {/* BELOW THE FORM: TODAY'S / SELECTED DAY BILL-STYLE LIST WITH DAY TOTAL */}
+                    {(() => {
+                      const targetDayStr = entryDate || getTodayLocalDateStr();
+                      const isTodaySelected = targetDayStr === getTodayLocalDateStr();
+                      const dayEntries = transactions
+                        .filter(t => {
+                          if (t.customerId !== selectedCustomer.id || t.type !== 'cutting') return false;
+                          const txDay = t.date && /^\d{4}-\d{2}-\d{2}$/.test(t.date)
+                            ? t.date
+                            : getTodayLocalDateStr(new Date(t.createdAt));
+                          return txDay === targetDayStr;
+                        })
+                        .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+
+                      const dayTotalWeight = dayEntries.reduce((s, t) => s + (t.weight || 0), 0);
+                      const dayTotalAmount = dayEntries.reduce((s, t) => s + (t.amount || 0), 0);
+
+                      return (
+                        <div className={`px-4 sm:px-6 pb-5 pt-3 border-t ${theme === 'dark' ? 'border-slate-800 bg-slate-950/30' : 'border-slate-200 bg-slate-50/50'}`}>
+                          <div className="max-w-xl mx-auto space-y-2.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                                <Clock size={12} className="text-indigo-500" />
+                                <span>
+                                  {isTodaySelected
+                                    ? `Today's Entries (${selectedCustomer.name})`
+                                    : `Entries on ${formatDateShortLabel(targetDayStr)} (${selectedCustomer.name})`}
+                                </span>
+                              </span>
+                              <button
+                                type="button"
+                                tabIndex={-1}
+                                onClick={() => setManagerTab('history')}
+                                className="text-[10px] font-black uppercase tracking-wider text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                              >
+                                Ledger Statement →
+                              </button>
+                            </div>
+
+                            {dayEntries.length === 0 ? (
+                              <div className="py-5 text-center text-xs text-slate-400 border border-dashed border-slate-300/60 dark:border-slate-800 rounded-2xl">
+                                No cutting entries recorded for {isTodaySelected ? 'today' : formatDateShortLabel(targetDayStr)} yet.
+                              </div>
                             ) : (
-                              <span>{(parseFloat(weight) || 0).toFixed(2)} kg × ₹{currentRate}/kg</span>
+                              <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm">
+                                <table className="w-full text-left text-xs font-mono border-collapse">
+                                  <thead>
+                                    <tr className="bg-slate-100 dark:bg-slate-800/90 text-slate-500 dark:text-slate-400 text-[10px] font-sans font-black uppercase tracking-wider border-b border-slate-200 dark:border-slate-800">
+                                      <th className="py-2 px-2.5">No.</th>
+                                      <th className="py-2 px-2.5">Date</th>
+                                      <th className="py-2 px-2.5 text-right">Weight</th>
+                                      <th className="py-2 px-2.5 text-right">Rate</th>
+                                      <th className="py-2 px-2.5 text-right">Amount</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                    {dayEntries.map((tx, idx) => {
+                                      const dStr = tx.date && /^\d{4}-\d{2}-\d{2}$/.test(tx.date)
+                                        ? formatDateToDDMMYYYY(tx.date)
+                                        : formatDateToDDMMYYYY(tx.createdAt);
+                                      return (
+                                        <tr
+                                          key={tx.id}
+                                          className={tx.isCredit ? 'bg-rose-50/70 dark:bg-rose-950/25' : ''}
+                                        >
+                                          <td className="py-2 px-2.5 font-bold text-slate-500">{idx + 1}</td>
+                                          <td className="py-2 px-2.5 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                                            <span>{dStr}</span>
+                                            {tx.specification && (
+                                              <span className="ml-1.5 text-[10px] text-slate-400">({tx.specification})</span>
+                                            )}
+                                            {tx.isCredit && (
+                                              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-600 text-white font-sans text-[8px] font-black uppercase">
+                                                CREDIT
+                                              </span>
+                                            )}
+                                          </td>
+                                          <td className="py-2 px-2.5 text-right font-black text-slate-900 dark:text-white whitespace-nowrap">
+                                            {(tx.weight || 0).toFixed(2)} kg
+                                          </td>
+                                          <td className="py-2 px-2.5 text-right text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                                            Rs {tx.rate || 0}
+                                          </td>
+                                          <td className={`py-2 px-2.5 text-right font-black whitespace-nowrap ${
+                                            tx.isCredit ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'
+                                          }`}>
+                                            Rs {Math.round(tx.amount || 0).toLocaleString('en-IN')}
+                                          </td>
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                  <tfoot>
+                                    <tr className="bg-slate-50 dark:bg-slate-800/60 border-t-2 border-slate-200 dark:border-slate-700 font-black">
+                                      <td colSpan={2} className="py-2.5 px-2.5 font-sans text-[11px] uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                                        Day Total ({dayEntries.length})
+                                      </td>
+                                      <td className="py-2.5 px-2.5 text-right text-slate-900 dark:text-white whitespace-nowrap">
+                                        {dayTotalWeight.toFixed(2)} kg
+                                      </td>
+                                      <td className="py-2.5 px-2.5 text-right text-slate-400">-</td>
+                                      <td className="py-2.5 px-2.5 text-right text-emerald-700 dark:text-emerald-400 text-sm whitespace-nowrap">
+                                        Rs {Math.round(dayTotalAmount).toLocaleString('en-IN')}
+                                      </td>
+                                    </tr>
+                                  </tfoot>
+                                </table>
+                              </div>
                             )}
                           </div>
                         </div>
-
-                        <button 
-                          onClick={handleSaveTransaction}
-                          disabled={!fabric || (!isBatchMode && (!weight || parseFloat(weight) <= 0)) || (isBatchMode && parsedBatchWeights.length === 0)}
-                          className={`h-full py-5 text-white rounded-2xl font-black text-lg shadow-xl uppercase tracking-wider disabled:bg-slate-300 disabled:text-slate-500 disabled:shadow-none active:scale-[0.99] transition-all flex items-center justify-center gap-2 border-b-4 ${styles.primaryBg} ${styles.primaryHover} ${styles.primaryBorder}`}
-                        >
-                          <Save size={18} />
-                          <span>Save Ledger Entry</span>
-                        </button>
-                      </div>
-
-                    </div>
+                      );
+                    })()}
                   </div>
                 ) : (
                   <CustomerHistory 
@@ -7569,6 +7457,9 @@ export default function App() {
             cmMeasurements={cmMeasurements}
             removedSpecs={removedSpecs}
             onRemoveSpec={handleRemoveSpec}
+            onToggleCredit={handleToggleTransactionCredit}
+            activeRate={customRate}
+            onChangeActiveRate={setCustomRate}
           />
         )}
 
@@ -8196,6 +8087,9 @@ export default function App() {
         selectedCustomer={selectedCustomer}
         customers={customers}
         rates={rates}
+        activeRate={currentRate}
+        formFabric={fabric}
+        formDate={entryDate}
         inchMeasurements={inchMeasurements}
         cmMeasurements={cmMeasurements}
         onSaveVoiceEntry={handleSaveVoiceEntry}

@@ -4,390 +4,1703 @@
       "id": "1",
       "name": "Arun Textiles",
       "phone": "9876543210",
-      "balance": 8283,
-      "lastActive": "2026-07-15T18:06:12.414Z"
+      "balance": 14500,
+      "muteAlert": false,
+      "lastActive": "2026-11-30T13:28:53.989Z",
+      "creditLimit": 12000
     },
     {
       "id": "2",
       "name": "Sree Amman Knits",
       "phone": "9988776655",
       "balance": 3200,
-      "lastActive": "2026-07-10T14:24:49.812Z"
+      "muteAlert": false,
+      "lastActive": "2026-11-30T11:28:53.989Z",
+      "creditLimit": 15000
     },
     {
       "id": "3",
       "name": "Vijay Fabrics",
       "phone": "9000011223",
-      "balance": 900,
-      "lastActive": "2026-07-10T17:27:48.243Z"
+      "balance": 0,
+      "muteAlert": false,
+      "lastActive": "2026-11-29T13:28:53.989Z",
+      "creditLimit": 20000
     },
     {
       "id": "4",
       "name": "Tiruppur Exports",
       "phone": "8887776661",
       "balance": 5420,
-      "lastActive": "2026-07-08T10:24:49.812Z"
+      "muteAlert": true,
+      "lastActive": "2026-11-28T07:28:53.989Z",
+      "creditLimit": 5000
+    },
+    {
+      "id": "cust_1785551600004",
+      "name": "Rich Fashion",
+      "phone": "7861245280",
+      "balance": 46,
+      "muteAlert": false,
+      "qrCodeUrl": "",
+      "lastActive": "2026-08-01T02:33:58.979Z",
+      "creditLimit": 20000
+    },
+    {
+      "id": "cust_1785551290316",
+      "name": "Bannari Amman",
+      "phone": "9442275575",
+      "balance": 9,
+      "muteAlert": false,
+      "qrCodeUrl": "",
+      "lastActive": "2026-08-01T02:28:41.300Z",
+      "creditLimit": 20000
+    },
+    {
+      "id": "cust_1783796739707",
+      "name": "Suresh",
+      "phone": "8799943318",
+      "balance": 170.5,
+      "muteAlert": false,
+      "lastActive": "2026-07-11T19:06:19.729Z",
+      "creditLimit": 2000
+    },
+    {
+      "id": "cust_1787381496658_dbhv",
+      "name": "Soundarya",
+      "phone": "9999999999",
+      "balance": 0,
+      "muteAlert": false,
+      "lastActive": "2026-08-22T06:51:36.658Z",
+      "creditLimit": 20000,
+      "customRates": {
+        "Fine": 18,
+        "Caada": 8,
+        "Custom": 0,
+        "Polyester": 20,
+        "Fine joint": 25,
+        "Polyester joint": 27
+      }
+    },
+    {
+      "id": "cust_1787381496690_avkb",
+      "name": "Shasti",
+      "phone": "9999999999",
+      "balance": 0,
+      "muteAlert": false,
+      "lastActive": "2026-08-22T06:51:36.690Z",
+      "creditLimit": 20000,
+      "customRates": {
+        "Fine": 18,
+        "Caada": 8,
+        "Custom": 0,
+        "Polyester": 20,
+        "Fine joint": 25,
+        "Polyester joint": 27
+      }
+    },
+    {
+      "id": "cust_1787381496672_un0h",
+      "name": "C-tex (Sabapathy)",
+      "phone": "9999999999",
+      "balance": 56,
+      "muteAlert": false,
+      "lastActive": "2026-11-30T18:29:21.382Z",
+      "creditLimit": 20000,
+      "customRates": {
+        "Fine": 18,
+        "Caada": 8,
+        "Custom": 0,
+        "Polyester": 20,
+        "Fine joint": 25,
+        "Polyester joint": 27
+      }
+    },
+    {
+      "id": "cust_1787740233035",
+      "name": "senthil",
+      "phone": "8825634702",
+      "balance": 1786.6,
+      "muteAlert": false,
+      "qrCodeUrl": "",
+      "lastActive": "2026-08-26T11:46:47.567Z",
+      "creditLimit": 10000
+    },
+    {
+      "id": "cust_1789752290670",
+      "name": "Aadhisivan",
+      "phone": "8825634702",
+      "balance": 75,
+      "muteAlert": false,
+      "qrCodeUrl": "",
+      "lastActive": "2026-11-29T18:25:00.000Z",
+      "creditLimit": 50000
+    },
+    {
+      "id": "cust_1796045265435",
+      "name": "corona kumar",
+      "phone": "8676756535",
+      "balance": -63,
+      "muteAlert": false,
+      "qrCodeUrl": "",
+      "updatedAt": "2026-11-30T13:40:43.949Z",
+      "lastActive": "2026-11-30T13:40:43.949Z",
+      "creditLimit": 20000
+    },
+    {
+      "id": "cust_1796046266917",
+      "name": "pavithra",
+      "phone": "7787866547",
+      "balance": 64.8,
+      "muteAlert": false,
+      "qrCodeUrl": "",
+      "lastActive": "2026-11-30T13:45:53.754Z",
+      "creditLimit": 20000
+    },
+    {
+      "id": "cust_1796046494328",
+      "name": "jj annai",
+      "phone": "2457834844",
+      "balance": 190.79999999999998,
+      "muteAlert": false,
+      "qrCodeUrl": "",
+      "lastActive": "2026-11-30T13:49:29.647Z",
+      "creditLimit": 20000
+    },
+    {
+      "id": "cust_1796046646271",
+      "name": "gaada",
+      "phone": "6483625373",
+      "balance": 1600,
+      "muteAlert": false,
+      "qrCodeUrl": "",
+      "lastActive": "2026-11-30T13:59:31.930Z",
+      "creditLimit": 20000
     }
   ],
   "transactions": [
     {
       "id": "tx_1783704468243",
-      "customerId": "3",
-      "customerName": "Vijay Fabrics",
-      "type": "cutting",
-      "fabricType": "Rib 2x2",
-      "rate": 450,
-      "weight": 2,
-      "amount": 900,
       "note": "",
+      "rate": 450,
+      "type": "cutting",
+      "amount": 900,
+      "weight": 2,
       "createdAt": "2026-07-10T17:27:48.243Z",
-      "recordedBy": "Manager"
+      "customerId": "3",
+      "fabricType": "Rib 2x2",
+      "recordedBy": "Manager",
+      "customerName": "Vijay Fabrics"
     },
     {
       "id": "t1",
-      "customerId": "1",
-      "customerName": "Arun Textiles",
-      "type": "cutting",
-      "fabricType": "Rib 1x1",
-      "rate": 430,
-      "weight": 25,
-      "amount": 10750,
       "note": "14 inch cutting targets, high tension",
-      "createdAt": "2026-07-10T15:54:49.812Z",
-      "recordedBy": "Manager"
+      "rate": 430,
+      "type": "cutting",
+      "amount": 10750,
+      "weight": 25,
+      "createdAt": "2026-11-30T12:58:53.989Z",
+      "customerId": "1",
+      "fabricType": "Rib 1x1",
+      "recordedBy": "Manager",
+      "customerName": "Arun Textiles"
     },
     {
       "id": "t2",
-      "customerId": "1",
-      "customerName": "Arun Textiles",
-      "type": "cutting",
-      "fabricType": "Lycra Rib",
-      "rate": 470,
-      "weight": 8,
-      "amount": 3750,
       "note": "Sample batch collar trim",
-      "createdAt": "2026-07-10T16:24:49.812Z",
-      "recordedBy": "Manager"
+      "rate": 470,
+      "type": "cutting",
+      "amount": 3750,
+      "weight": 8,
+      "createdAt": "2026-11-30T13:28:53.989Z",
+      "customerId": "1",
+      "fabricType": "Lycra Rib",
+      "recordedBy": "Manager",
+      "customerName": "Arun Textiles"
     },
     {
       "id": "t3",
-      "customerId": "2",
-      "customerName": "Sree Amman Knits",
-      "type": "cutting",
-      "fabricType": "Collar",
-      "rate": 435,
-      "weight": 7.35,
-      "amount": 3200,
       "note": "22 cm standard collar",
-      "createdAt": "2026-07-10T14:24:49.812Z",
-      "recordedBy": "Manager"
+      "rate": 435,
+      "type": "cutting",
+      "amount": 3200,
+      "weight": 7.35,
+      "createdAt": "2026-11-30T11:28:53.989Z",
+      "customerId": "2",
+      "fabricType": "Collar",
+      "recordedBy": "Manager",
+      "customerName": "Sree Amman Knits"
     },
     {
       "id": "t4",
-      "customerId": "3",
-      "customerName": "Vijay Fabrics",
+      "note": "Received cash in office",
       "type": "payment",
       "amount": -5000,
-      "note": "Received cash in office",
-      "createdAt": "2026-07-09T16:24:49.812Z",
-      "recordedBy": "Owner"
+      "createdAt": "2026-11-29T13:28:53.989Z",
+      "customerId": "3",
+      "recordedBy": "Owner",
+      "customerName": "Vijay Fabrics"
     },
     {
       "id": "t5",
-      "customerId": "4",
-      "customerName": "Tiruppur Exports",
-      "type": "cutting",
-      "fabricType": "Rib 2x2",
-      "rate": 450,
-      "weight": 12.04,
-      "amount": 5420,
       "note": "Urgent export delivery",
-      "createdAt": "2026-07-08T10:24:49.812Z",
-      "recordedBy": "Manager"
+      "rate": 450,
+      "type": "cutting",
+      "amount": 5420,
+      "weight": 12.04,
+      "createdAt": "2026-11-28T07:28:53.989Z",
+      "customerId": "4",
+      "fabricType": "Rib 2x2",
+      "recordedBy": "Manager",
+      "customerName": "Tiruppur Exports"
     },
     {
       "id": "tx_1783968380515",
-      "customerId": "1",
-      "customerName": "Arun Textiles",
-      "type": "cutting",
-      "fabricType": "Rib 1x1",
-      "rate": 430,
-      "weight": 13,
-      "amount": 5590,
-      "note": "",
-      "createdAt": "2026-07-13T18:46:20.515Z",
-      "recordedBy": "Manager",
       "tag": "Regular",
+      "note": "",
+      "rate": 430,
+      "type": "cutting",
+      "amount": 5590,
+      "weight": 13,
+      "createdAt": "2026-07-13T18:46:20.515Z",
+      "customerId": "1",
+      "fabricType": "Rib 1x1",
+      "recordedBy": "Manager",
+      "customerName": "Arun Textiles",
       "specification": "21 cm"
     },
     {
       "id": "tx_1784072142958",
-      "customerId": "1",
-      "customerName": "Arun Textiles",
+      "note": "Cash",
       "type": "payment",
       "amount": -13000,
-      "note": "Cash",
       "createdAt": "2026-07-14T23:35:42.958Z",
-      "recordedBy": "Manager"
+      "customerId": "1",
+      "recordedBy": "Manager",
+      "customerName": "Arun Textiles"
     },
     {
       "id": "tx_1784074135099",
-      "customerId": "1",
-      "customerName": "Arun Textiles",
+      "note": "Cash",
       "type": "payment",
       "amount": -1000,
-      "note": "Cash",
       "createdAt": "2026-07-15T00:08:55.099Z",
-      "recordedBy": "Manager"
+      "customerId": "1",
+      "recordedBy": "Manager",
+      "customerName": "Arun Textiles"
     },
     {
       "id": "tx_1784138772414",
-      "customerId": "1",
-      "customerName": "Arun Textiles",
-      "type": "cutting",
-      "fabricType": "Rib 1x1",
-      "rate": 430,
-      "weight": 5.1,
-      "amount": 2193,
-      "note": "",
-      "createdAt": "2026-07-15T18:06:12.414Z",
-      "recordedBy": "Manager",
       "tag": "Regular",
+      "note": "",
+      "rate": 430,
+      "type": "cutting",
+      "amount": 2193,
+      "weight": 5.1,
+      "createdAt": "2026-07-15T18:06:12.414Z",
+      "customerId": "1",
+      "fabricType": "Rib 1x1",
+      "recordedBy": "Manager",
+      "customerName": "Arun Textiles",
       "specification": "2.3"
+    },
+    {
+      "id": "tx_1784227130909",
+      "note": "Cash",
+      "type": "payment",
+      "amount": -13000,
+      "createdAt": "2026-07-16T18:38:50.909Z",
+      "customerId": "1",
+      "recordedBy": "Manager",
+      "customerName": "Arun Textiles"
+    },
+    {
+      "id": "tx_1784631164112",
+      "tag": "Regular",
+      "note": "",
+      "rate": 15,
+      "type": "cutting",
+      "amount": 75,
+      "weight": 5,
+      "createdAt": "2026-07-21T10:52:44.112Z",
+      "customerId": "1",
+      "fabricType": "Fine",
+      "recordedBy": "Manager",
+      "customerName": "Arun Textiles",
+      "specification": "3.2 cm"
+    },
+    {
+      "id": "tx_1784631728463",
+      "tag": "Regular",
+      "note": "",
+      "rate": 15,
+      "type": "cutting",
+      "amount": 15,
+      "weight": 1,
+      "createdAt": "2026-07-21T11:02:08.463Z",
+      "customerId": "1",
+      "fabricType": "Fine",
+      "recordedBy": "Manager",
+      "customerName": "Arun Textiles",
+      "specification": "21 cm"
+    },
+    {
+      "id": "tx_1784631742595",
+      "tag": "Regular",
+      "note": "",
+      "rate": 15,
+      "type": "cutting",
+      "amount": 15,
+      "weight": 1,
+      "createdAt": "2026-07-21T11:02:22.595Z",
+      "customerId": "1",
+      "fabricType": "Fine",
+      "recordedBy": "Manager",
+      "customerName": "Arun Textiles",
+      "specification": "21 cm"
+    },
+    {
+      "id": "tx_1784631758698",
+      "tag": "Regular",
+      "note": "",
+      "rate": 15,
+      "type": "cutting",
+      "amount": 30,
+      "weight": 2,
+      "createdAt": "2026-07-21T11:02:38.698Z",
+      "customerId": "1",
+      "fabricType": "Fine",
+      "recordedBy": "Manager",
+      "customerName": "Arun Textiles",
+      "specification": "2 cm"
+    },
+    {
+      "id": "tx_1784631784566",
+      "tag": "Regular",
+      "note": "",
+      "rate": 8,
+      "type": "cutting",
+      "amount": 8,
+      "weight": 1,
+      "createdAt": "2026-07-21T11:03:04.566Z",
+      "customerId": "1",
+      "fabricType": "Caada",
+      "recordedBy": "Manager",
+      "customerName": "Arun Textiles",
+      "specification": "21 cm"
+    },
+    {
+      "id": "tx_1784631798209",
+      "tag": "Regular",
+      "note": "",
+      "rate": 21,
+      "type": "cutting",
+      "amount": 42,
+      "weight": 2,
+      "createdAt": "2026-07-21T11:03:18.209Z",
+      "customerId": "1",
+      "fabricType": "Fine joint",
+      "recordedBy": "Manager",
+      "customerName": "Arun Textiles",
+      "specification": "3 cm"
+    },
+    {
+      "id": "tx_1784256792527",
+      "note": "Cash",
+      "type": "payment",
+      "amount": -13000,
+      "createdAt": "2026-07-17T02:53:12.527Z",
+      "customerId": "1",
+      "recordedBy": "Manager",
+      "customerName": "Arun Textiles"
+    },
+    {
+      "id": "tx_1784734459000",
+      "tag": "Regular",
+      "note": "",
+      "rate": 15,
+      "type": "cutting",
+      "amount": 300,
+      "weight": 20,
+      "createdAt": "2026-07-22T15:34:19.000Z",
+      "customerId": "2",
+      "fabricType": "Fine",
+      "recordedBy": "Manager",
+      "customerName": "Sree Amman Knits",
+      "specification": "2.5 cm"
+    },
+    {
+      "id": "tx_1784734548946",
+      "note": "Cash",
+      "type": "payment",
+      "amount": -1000,
+      "createdAt": "2026-07-22T15:35:48.946Z",
+      "customerId": "1",
+      "recordedBy": "Manager",
+      "customerName": "Arun Textiles"
+    },
+    {
+      "id": "tx_1785551638979",
+      "tag": "Regular",
+      "note": "",
+      "rate": 20,
+      "type": "cutting",
+      "amount": 46,
+      "weight": 2.3,
+      "createdAt": "2026-08-01T02:33:58.979Z",
+      "customerId": "cust_1785551600004",
+      "fabricType": "Polyester",
+      "recordedBy": "Manager",
+      "customerName": "Rich Fashion",
+      "specification": "2.5 cm"
+    },
+    {
+      "id": "tx_1785551321300",
+      "tag": "Regular",
+      "note": "",
+      "rate": 18,
+      "type": "cutting",
+      "amount": 9,
+      "weight": 0.5,
+      "createdAt": "2026-08-01T02:28:41.300Z",
+      "customerId": "cust_1785551290316",
+      "fabricType": "Fine",
+      "recordedBy": "Manager",
+      "customerName": "Bannari Amman",
+      "specification": "4.5 cm"
+    },
+    {
+      "id": "tx_1785947439434",
+      "tag": "Regular",
+      "note": "",
+      "rate": 18,
+      "type": "cutting",
+      "amount": 216,
+      "weight": 12,
+      "createdAt": "2026-08-05T16:30:39.434Z",
+      "customerId": "3",
+      "fabricType": "Fine",
+      "recordedBy": "Manager",
+      "customerName": "Vijay Fabrics",
+      "specification": "3 cm"
+    },
+    {
+      "id": "tx_1785950149903",
+      "tag": "Regular",
+      "note": "",
+      "rate": 8,
+      "type": "cutting",
+      "amount": 16,
+      "weight": 2,
+      "createdAt": "2026-08-05T17:15:49.903Z",
+      "customerId": "1",
+      "fabricType": "Caada",
+      "recordedBy": "Manager",
+      "customerName": "Arun Textiles",
+      "specification": "3 cm"
+    },
+    {
+      "id": "tx_1786246956421",
+      "tag": "Regular",
+      "note": "",
+      "rate": 25,
+      "type": "cutting",
+      "amount": 900,
+      "weight": 36,
+      "createdAt": "2026-08-09T03:42:36.421Z",
+      "customerId": "1",
+      "fabricType": "Fine joint",
+      "recordedBy": "Manager",
+      "customerName": "Arun Textiles",
+      "specification": "2 cm"
+    },
+    {
+      "id": "tx_1786246974236",
+      "tag": "Regular",
+      "note": "",
+      "rate": 18,
+      "type": "cutting",
+      "amount": 18,
+      "weight": 1,
+      "createdAt": "2026-08-09T03:42:54.236Z",
+      "customerId": "1",
+      "fabricType": "Fine",
+      "recordedBy": "Manager",
+      "customerName": "Arun Textiles",
+      "specification": "3 cm"
+    },
+    {
+      "id": "tx_1786260397288",
+      "tag": "Regular",
+      "note": "Voice Entry",
+      "rate": 18,
+      "type": "cutting",
+      "amount": 144,
+      "weight": 8,
+      "createdAt": "2026-08-09T07:26:37.288Z",
+      "customerId": "1",
+      "fabricType": "Fine",
+      "recordedBy": "Manager",
+      "customerName": "Arun Textiles",
+      "specification": "32\""
+    },
+    {
+      "id": "tx_1786260518733",
+      "tag": "Regular",
+      "note": "Voice Entry",
+      "rate": 15,
+      "type": "cutting",
+      "amount": 45,
+      "weight": 3,
+      "createdAt": "2026-08-09T07:28:38.733Z",
+      "customerId": "1",
+      "fabricType": "Rib",
+      "recordedBy": "Manager",
+      "customerName": "Arun Textiles",
+      "specification": "2.5 cm"
+    },
+    {
+      "id": "tx_1786260571608",
+      "tag": "Regular",
+      "note": "null",
+      "rate": 18,
+      "type": "cutting",
+      "amount": 335,
+      "weight": 18.6,
+      "createdAt": "2026-08-09T07:29:31.608Z",
+      "customerId": "1",
+      "fabricType": "null",
+      "recordedBy": "Manager",
+      "customerName": "Arun Textiles",
+      "specification": "3 cm"
+    },
+    {
+      "id": "tx_1786261216343",
+      "tag": "Regular",
+      "note": "Rolls: 3, 3, 3, 3, 3, 2.5, 3, 3, 3, 2.58, 3, 2.58",
+      "rate": 18,
+      "type": "cutting",
+      "amount": 180,
+      "weight": 10,
+      "createdAt": "2026-08-09T07:40:16.343Z",
+      "customerId": "2",
+      "fabricType": "Rib",
+      "recordedBy": "Manager",
+      "customerName": "Sree Amman Knits",
+      "specification": "2.5"
+    },
+    {
+      "id": "tx_1786262923993",
+      "tag": "Regular",
+      "note": "15 kilo corrected to 2.8 kg",
+      "rate": 15,
+      "type": "cutting",
+      "amount": 120,
+      "weight": 8,
+      "createdAt": "2026-08-09T08:08:43.993Z",
+      "customerId": "2",
+      "fabricType": "Rib",
+      "recordedBy": "Manager",
+      "customerName": "Sree Amman Knits",
+      "specification": "3 inch"
+    },
+    {
+      "id": "tx_1786622940057",
+      "tag": "Regular",
+      "note": "",
+      "rate": 25,
+      "type": "cutting",
+      "amount": 75,
+      "weight": 3,
+      "createdAt": "2026-08-13T12:09:00.057Z",
+      "customerId": "2",
+      "fabricType": "Polyester",
+      "recordedBy": "Manager",
+      "customerName": "Sree Amman Knits",
+      "specification": "2.3cm"
+    },
+    {
+      "id": "tx_1786982408062",
+      "tag": "Regular",
+      "note": "",
+      "rate": 20,
+      "type": "cutting",
+      "amount": 400,
+      "weight": 20,
+      "createdAt": "2026-08-17T16:00:08.062Z",
+      "customerId": "1",
+      "fabricType": "Fine Fabric",
+      "recordedBy": "Manager",
+      "customerName": "Arun Textiles",
+      "specification": "2.3"
+    },
+    {
+      "id": "tx_1786982495544",
+      "tag": "Regular",
+      "note": "Voice Entry",
+      "rate": 180,
+      "type": "cutting",
+      "amount": 900,
+      "weight": 5,
+      "createdAt": "2026-08-17T16:01:35.544Z",
+      "customerId": "1",
+      "fabricType": "Rib",
+      "recordedBy": "Manager",
+      "customerName": "Arun Textiles",
+      "specification": "5\""
+    },
+    {
+      "id": "tx_1783796779729",
+      "tag": "Regular",
+      "note": "",
+      "rate": 15,
+      "type": "cutting",
+      "amount": 70.5,
+      "weight": 4.7,
+      "createdAt": "2026-07-11T19:06:19.729Z",
+      "customerId": "cust_1783796739707",
+      "fabricType": "Rib 1x1",
+      "recordedBy": "Manager",
+      "batchWeights": "4.7",
+      "customerName": "Suresh",
+      "specification": "Green"
+    },
+    {
+      "id": "tx_init_1783796739707",
+      "note": "Opening balance registered on creation",
+      "rate": 1,
+      "type": "cutting",
+      "amount": 100,
+      "weight": 100,
+      "createdAt": "2026-07-11T19:05:39.707Z",
+      "customerId": "cust_1783796739707",
+      "fabricType": "Opening Balance",
+      "recordedBy": "Manager",
+      "customerName": "Suresh"
+    },
+    {
+      "id": "tx_1783796346201",
+      "tag": "Regular",
+      "note": "",
+      "rate": 17,
+      "type": "cutting",
+      "amount": 357,
+      "weight": 21,
+      "createdAt": "2026-07-11T18:59:06.201Z",
+      "customerId": "1",
+      "fabricType": "Custom",
+      "recordedBy": "Manager",
+      "batchWeights": "15, 2, 4",
+      "customerName": "Arun Textiles",
+      "specification": "Green,yellow"
+    },
+    {
+      "id": "tx_1787739343977",
+      "tag": "Regular",
+      "note": "",
+      "rate": 15,
+      "type": "cutting",
+      "amount": 352.5,
+      "weight": 23.5,
+      "createdAt": "2026-08-26T10:15:43.977Z",
+      "customerId": "1",
+      "fabricType": "Fine Fabric",
+      "recordedBy": "Manager",
+      "customerName": "Arun Textiles",
+      "specification": "3.2 cm"
+    },
+    {
+      "id": "tx_1787740845531",
+      "tag": "Regular",
+      "note": "",
+      "rate": 0,
+      "type": "cutting",
+      "amount": 1786.6,
+      "weight": 92.1,
+      "createdAt": "2026-08-26T10:31:00.000Z",
+      "batchItems": [
+        {
+          "id": "bi_adv_1787740518431_v2si851nj",
+          "rate": 22,
+          "weight": 23.5,
+          "measurement": "2.3"
+        },
+        {
+          "id": "bi_adv_1787740548508_21u0aseml",
+          "rate": 25,
+          "weight": 20,
+          "measurement": "2.3"
+        },
+        {
+          "id": "bi_adv_1787740584283_wuy4uzg00",
+          "rate": 15,
+          "weight": 6,
+          "measurement": "5.0"
+        },
+        {
+          "id": "bi_adv_1787740612996_qbli34ha3",
+          "rate": 15,
+          "weight": 6.5,
+          "measurement": "3.1"
+        },
+        {
+          "id": "bi_adv_1787740661948_r2owvgwfb",
+          "rate": 15,
+          "weight": 7.5,
+          "measurement": "3.1"
+        },
+        {
+          "id": "bi_adv_1787740683853_qsc3estcu",
+          "rate": 15,
+          "weight": 1.5,
+          "measurement": "5.0"
+        },
+        {
+          "id": "bi_adv_1787740728116_b99ihaqfn",
+          "rate": 17,
+          "weight": 8.3,
+          "measurement": "3.1"
+        },
+        {
+          "id": "bi_adv_1787740750924_mh448w86g",
+          "rate": 17,
+          "weight": 12,
+          "measurement": "3.1"
+        },
+        {
+          "id": "bi_adv_1787740779220_l9a7sf1aw",
+          "rate": 15,
+          "weight": 6.8,
+          "measurement": "3.1"
+        }
+      ],
+      "customerId": "cust_1787740233035",
+      "fabricType": "Rib 2x2",
+      "recordedBy": "Manager",
+      "batchWeights": "23.5, 20, 6, 6.5, 7.5, 1.5, 8.3, 12, 6.8",
+      "customerName": "senthil"
+    },
+    {
+      "id": "tx_1796046159284",
+      "tag": "Regular",
+      "note": "",
+      "rate": 18,
+      "type": "cutting",
+      "amount": 63,
+      "weight": 3.5,
+      "createdAt": "2026-11-30T13:42:39.284Z",
+      "customerId": "cust_1796045265435",
+      "fabricType": "Custom",
+      "recordedBy": "Manager",
+      "customerName": "corona kumar",
+      "specification": "3.7"
+    },
+    {
+      "id": "tx_1796046353754",
+      "tag": "Regular",
+      "note": "",
+      "rate": 18,
+      "type": "cutting",
+      "amount": 64.8,
+      "weight": 3.6,
+      "createdAt": "2026-11-30T13:45:53.754Z",
+      "customerId": "cust_1796046266917",
+      "fabricType": "Custom",
+      "recordedBy": "Manager",
+      "customerName": "pavithra",
+      "specification": "4.0"
+    },
+    {
+      "id": "tx_1796046569647",
+      "tag": "Regular",
+      "note": "",
+      "rate": 18,
+      "type": "cutting",
+      "amount": 190.79999999999998,
+      "weight": 10.6,
+      "createdAt": "2026-11-30T13:49:29.647Z",
+      "customerId": "cust_1796046494328",
+      "fabricType": "Custom",
+      "recordedBy": "Manager",
+      "customerName": "jj annai",
+      "specification": "3.5"
+    },
+    {
+      "id": "tx_1796047171930",
+      "tag": "Regular",
+      "note": "",
+      "rate": 8,
+      "type": "cutting",
+      "amount": 1600,
+      "weight": 200,
+      "createdAt": "2026-11-30T13:59:31.930Z",
+      "customerId": "cust_1796046646271",
+      "fabricType": "Custom",
+      "recordedBy": "Manager",
+      "customerName": "gaada",
+      "specification": "3.6"
+    },
+    {
+      "id": "tx_1796063252561",
+      "tag": "Regular",
+      "note": "",
+      "rate": 0,
+      "type": "cutting",
+      "amount": 75,
+      "weight": 5,
+      "createdAt": "2026-11-29T18:25:00.000Z",
+      "batchItems": [
+        {
+          "id": "bi_adv_1796063244122_hfoh6gqcu",
+          "rate": 15,
+          "weight": 5,
+          "measurement": "2.8"
+        }
+      ],
+      "customerId": "cust_1789752290670",
+      "fabricType": "Rib 2x2",
+      "recordedBy": "Manager",
+      "batchWeights": "5",
+      "customerName": "Aadhisivan"
+    },
+    {
+      "id": "tx_1796063361382",
+      "tag": "Regular",
+      "note": "",
+      "rate": 8,
+      "type": "cutting",
+      "amount": 56,
+      "weight": 7,
+      "createdAt": "2026-11-30T18:29:21.382Z",
+      "customerId": "cust_1787381496672_un0h",
+      "fabricType": "Caada",
+      "recordedBy": "Manager",
+      "customerName": "C-tex (Sabapathy)",
+      "specification": "3.2 cm"
     }
   ],
   "rates": {
-    "Rib 1x1": 430,
-    "Rib 2x2": 450,
-    "Lycra Rib": 470,
-    "Collar": 435,
-    "Custom": 0
+    "Fine": 18,
+    "Caada": 8,
+    "Custom": 0,
+    "Polyester": 20,
+    "Fine joint": 25,
+    "Polyester joint": 27
   },
-  "expenses": [],
+  "ratesUpdatedAt": "2026-07-31T18:35:27.249Z",
+  "expenses": [
+    {
+      "id": "exp_1783796583743",
+      "note": "Auto",
+      "amount": 1500,
+      "category": "Diesel",
+      "createdAt": "2026-07-11T19:03:03.743Z"
+    },
+    {
+      "id": "exp_1783796572504",
+      "note": "Rice",
+      "amount": 500,
+      "category": "Tea/Snacks",
+      "createdAt": "2026-07-11T19:02:52.504Z"
+    },
+    {
+      "id": "exp_1783796562135",
+      "note": "Food",
+      "amount": 200,
+      "category": "Tea/Snacks",
+      "createdAt": "2026-07-11T19:02:42.135Z"
+    },
+    {
+      "id": "exp_1783796501769",
+      "note": "Tea",
+      "amount": 100,
+      "category": "Other",
+      "createdAt": "2026-07-11T19:01:41.769Z"
+    }
+  ],
   "otcServices": [
     {
       "id": "otc_1783968626280",
-      "serviceType": "Sample Cut",
-      "amount": 20,
       "note": "Quick Spot Collection",
-      "createdAt": "2026-07-13T18:50:26.280Z"
+      "amount": 20,
+      "createdAt": "2026-07-13T18:50:26.280Z",
+      "serviceType": "Sample Cut"
+    },
+    {
+      "id": "otc_1783796623358",
+      "note": "Bag",
+      "amount": 150,
+      "createdAt": "2026-07-11T19:03:43.358Z",
+      "serviceType": "Scrap Sales"
+    },
+    {
+      "id": "otc_1783796534414",
+      "note": "Collar",
+      "amount": 20000,
+      "createdAt": "2026-07-11T19:02:14.414Z",
+      "serviceType": "Collar Trim"
     }
   ],
   "employees": [
     {
-      "id": "e1",
-      "name": "Ramesh Kumar",
-      "phone": "9443210987",
-      "role": "Senior Cutter",
+      "id": "emp_1785523116737",
+      "name": "Nirmal sheks",
+      "role": "Cutter",
+      "phone": "7904687302",
+      "otRate": 50,
+      "wageRate": 450,
       "wageType": "Daily",
-      "wageRate": 600,
-      "otRate": 80,
-      "createdAt": "2026-07-07T10:24:04.692Z"
+      "createdAt": "2026-07-31T18:38:36.737Z"
     },
     {
-      "id": "e2",
-      "name": "Muthu Vel",
-      "phone": "9843152763",
-      "role": "Helper & Loader",
-      "wageType": "PieceRate",
-      "wageRate": 15,
-      "otRate": 60,
-      "createdAt": "2026-07-07T10:24:04.692Z"
-    },
-    {
-      "id": "e3",
-      "name": "Selvi Mani",
-      "phone": "8220193847",
-      "role": "Finishing Specialist",
+      "id": "emp_1785523147218",
+      "name": "Muthukumar",
+      "role": "Cutter",
+      "phone": "No Phone",
+      "otRate": 50,
+      "wageRate": 450,
       "wageType": "Daily",
-      "wageRate": 500,
-      "otRate": 70,
-      "createdAt": "2026-07-07T10:24:04.692Z"
+      "createdAt": "2026-07-31T18:39:07.218Z"
     }
   ],
   "attendance": [
     {
       "id": "a1",
-      "employeeId": "e1",
-      "employeeName": "Ramesh Kumar",
-      "date": "2026-07-10",
+      "date": "2026-11-28",
+      "note": "Completed urgent Rib cutting",
       "status": "Present",
       "otHours": 2,
-      "calculatedWage": 760,
-      "note": "Completed urgent Rib cutting",
-      "createdAt": "2026-07-10T10:24:04.692Z"
+      "createdAt": "2026-11-28T14:28:53.989Z",
+      "employeeId": "e1",
+      "employeeName": "Ramesh Kumar",
+      "calculatedWage": 760
     },
     {
       "id": "a2",
-      "employeeId": "e2",
-      "employeeName": "Muthu Vel",
-      "date": "2026-07-10",
+      "date": "2026-11-28",
+      "note": "Weight recorded by Manager",
       "status": "Present",
       "otHours": 0,
+      "createdAt": "2026-11-28T14:28:53.989Z",
+      "employeeId": "e2",
       "pieceWeight": 32,
-      "calculatedWage": 480,
-      "note": "Weight recorded by Manager",
-      "createdAt": "2026-07-10T10:24:04.692Z"
+      "employeeName": "Muthu Vel",
+      "calculatedWage": 480
     },
     {
       "id": "a3",
-      "employeeId": "e3",
-      "employeeName": "Selvi Mani",
-      "date": "2026-07-10",
+      "date": "2026-11-28",
+      "note": "Left early for family function",
       "status": "HalfDay",
       "otHours": 1,
-      "calculatedWage": 320,
-      "note": "Left early for family function",
-      "createdAt": "2026-07-10T10:24:04.692Z"
+      "createdAt": "2026-11-28T14:28:53.989Z",
+      "employeeId": "e3",
+      "employeeName": "Selvi Mani",
+      "calculatedWage": 320
     },
     {
       "id": "a4",
-      "employeeId": "e1",
-      "employeeName": "Ramesh Kumar",
-      "date": "2026-07-11",
+      "date": "2026-11-29",
+      "note": "On time",
       "status": "Present",
       "otHours": 0,
-      "calculatedWage": 600,
-      "note": "On time",
-      "createdAt": "2026-07-11T10:24:04.692Z"
+      "createdAt": "2026-11-29T14:28:53.989Z",
+      "employeeId": "e1",
+      "employeeName": "Ramesh Kumar",
+      "calculatedWage": 600
     },
     {
       "id": "a5",
-      "employeeId": "e2",
-      "employeeName": "Muthu Vel",
-      "date": "2026-07-11",
+      "date": "2026-11-29",
+      "note": "High volume output support",
       "status": "Present",
       "otHours": 3,
+      "createdAt": "2026-11-29T14:28:53.989Z",
+      "employeeId": "e2",
       "pieceWeight": 45,
-      "calculatedWage": 855,
-      "note": "High volume output support",
-      "createdAt": "2026-07-11T10:24:04.692Z"
+      "employeeName": "Muthu Vel",
+      "calculatedWage": 855
     },
     {
       "id": "a6",
-      "employeeId": "e3",
-      "employeeName": "Selvi Mani",
-      "date": "2026-07-11",
-      "status": "Absent",
-      "otHours": 0,
-      "calculatedWage": 0,
+      "date": "2026-11-29",
       "note": "Sick leave",
-      "createdAt": "2026-07-11T10:24:04.692Z"
+      "status": "Absent",
+      "otHours": 0,
+      "createdAt": "2026-11-29T14:28:53.989Z",
+      "employeeId": "e3",
+      "employeeName": "Selvi Mani",
+      "calculatedWage": 0
     },
     {
-      "employeeId": "e1",
-      "employeeName": "Ramesh Kumar",
-      "date": "2026-07-13",
-      "status": "Present",
-      "otHours": 0,
-      "calculatedWage": 600,
-      "note": "",
       "id": "att_tvra3pi3e",
-      "createdAt": "2026-07-13T16:59:40.494Z"
-    },
-    {
-      "employeeId": "e2",
-      "employeeName": "Muthu Vel",
       "date": "2026-07-13",
+      "note": "",
       "status": "Present",
       "otHours": 0,
-      "pieceWeight": 0,
-      "calculatedWage": 0,
-      "note": "",
+      "createdAt": "2026-07-13T16:59:40.494Z",
+      "employeeId": "e1",
+      "employeeName": "Ramesh Kumar",
+      "calculatedWage": 600
+    },
+    {
       "id": "att_ay1hnb4xx",
-      "createdAt": "2026-07-13T16:59:40.494Z"
-    },
-    {
-      "employeeId": "e3",
-      "employeeName": "Selvi Mani",
       "date": "2026-07-13",
+      "note": "",
       "status": "Present",
       "otHours": 0,
-      "calculatedWage": 500,
-      "note": "",
+      "createdAt": "2026-07-13T16:59:40.494Z",
+      "employeeId": "e2",
+      "pieceWeight": 0,
+      "employeeName": "Muthu Vel",
+      "calculatedWage": 0
+    },
+    {
       "id": "att_pte6o8sqz",
-      "createdAt": "2026-07-13T16:59:40.494Z"
+      "date": "2026-07-13",
+      "note": "",
+      "status": "Present",
+      "otHours": 0,
+      "createdAt": "2026-07-13T16:59:40.494Z",
+      "employeeId": "e3",
+      "employeeName": "Selvi Mani",
+      "calculatedWage": 500
     },
     {
-      "employeeId": "e1",
-      "employeeName": "Ramesh Kumar",
-      "date": "2026-07-14",
-      "status": "Absent",
-      "otHours": 0,
-      "calculatedWage": 0,
-      "note": "",
       "id": "att_sbhthlxpg",
-      "createdAt": "2026-07-14T23:26:14.542Z"
-    },
-    {
-      "employeeId": "e2",
-      "employeeName": "Muthu Vel",
       "date": "2026-07-14",
-      "status": "Present",
-      "otHours": 0,
-      "pieceWeight": 0,
-      "calculatedWage": 0,
       "note": "",
-      "id": "att_3sropdneh",
-      "createdAt": "2026-07-14T23:26:14.542Z"
-    },
-    {
-      "employeeId": "e3",
-      "employeeName": "Selvi Mani",
-      "date": "2026-07-14",
-      "status": "Present",
-      "otHours": 0,
-      "calculatedWage": 500,
-      "note": "",
-      "id": "att_ol2d3b2u6",
-      "createdAt": "2026-07-14T23:26:14.542Z"
-    },
-    {
-      "employeeId": "e1",
-      "employeeName": "Ramesh Kumar",
-      "date": "2026-07-14",
       "status": "Absent",
       "otHours": 0,
-      "calculatedWage": 0,
-      "note": "",
-      "id": "att_yvhq60nzf",
-      "createdAt": "2026-07-14T23:26:16.087Z"
-    },
-    {
-      "employeeId": "e2",
-      "employeeName": "Muthu Vel",
-      "date": "2026-07-14",
-      "status": "Present",
-      "otHours": 0,
-      "pieceWeight": 0,
-      "calculatedWage": 0,
-      "note": "",
-      "id": "att_yc0q1yrlh",
-      "createdAt": "2026-07-14T23:26:16.087Z"
-    },
-    {
-      "employeeId": "e3",
-      "employeeName": "Selvi Mani",
-      "date": "2026-07-14",
-      "status": "Present",
-      "otHours": 0,
-      "calculatedWage": 500,
-      "note": "",
-      "id": "att_4vhzk4hje",
-      "createdAt": "2026-07-14T23:26:16.087Z"
-    }
-  ],
-  "wagePayments": [
-    {
-      "id": "wp1",
+      "createdAt": "2026-07-14T23:26:14.542Z",
       "employeeId": "e1",
       "employeeName": "Ramesh Kumar",
-      "amount": 500,
-      "paymentDate": "2026-07-11",
-      "paymentMethod": "GPay/UPI",
-      "note": "Weekly advance payout requested",
-      "createdAt": "2026-07-11T16:24:04.692Z"
+      "calculatedWage": 0
+    },
+    {
+      "id": "att_3sropdneh",
+      "date": "2026-07-14",
+      "note": "",
+      "status": "Present",
+      "otHours": 0,
+      "createdAt": "2026-07-14T23:26:14.542Z",
+      "employeeId": "e2",
+      "pieceWeight": 0,
+      "employeeName": "Muthu Vel",
+      "calculatedWage": 0
+    },
+    {
+      "id": "att_ol2d3b2u6",
+      "date": "2026-07-14",
+      "note": "",
+      "status": "Present",
+      "otHours": 0,
+      "createdAt": "2026-07-14T23:26:14.542Z",
+      "employeeId": "e3",
+      "employeeName": "Selvi Mani",
+      "calculatedWage": 500
+    },
+    {
+      "id": "att_yvhq60nzf",
+      "date": "2026-07-14",
+      "note": "",
+      "status": "Absent",
+      "otHours": 0,
+      "createdAt": "2026-07-14T23:26:16.087Z",
+      "employeeId": "e1",
+      "employeeName": "Ramesh Kumar",
+      "calculatedWage": 0
+    },
+    {
+      "id": "att_yc0q1yrlh",
+      "date": "2026-07-14",
+      "note": "",
+      "status": "Present",
+      "otHours": 0,
+      "createdAt": "2026-07-14T23:26:16.087Z",
+      "employeeId": "e2",
+      "pieceWeight": 0,
+      "employeeName": "Muthu Vel",
+      "calculatedWage": 0
+    },
+    {
+      "id": "att_4vhzk4hje",
+      "date": "2026-07-14",
+      "note": "",
+      "status": "Present",
+      "otHours": 0,
+      "createdAt": "2026-07-14T23:26:16.087Z",
+      "employeeId": "e3",
+      "employeeName": "Selvi Mani",
+      "calculatedWage": 500
     }
   ],
-  "updatedAt": "2026-07-16T18:25:46.622Z"
+  "wagePayments": [],
+  "auditLogs": [
+    {
+      "id": "log_1784596512922_ek",
+      "action": "Switch User",
+      "details": "Active ledger operator changed to Kathir Unit Manager",
+      "operator": "Tiruppur Staff (Entry)",
+      "timestamp": "2026-07-21T01:15:12.922Z"
+    },
+    {
+      "id": "log_1784631091206_h5",
+      "action": "Update Measurements Matrix",
+      "details": "Updated fabric measurement options (Inch: 4 items, CM: 4 items)",
+      "operator": "Kathir Unit Manager",
+      "timestamp": "2026-07-21T10:51:31.206Z"
+    },
+    {
+      "id": "1784657818562",
+      "action": "FORCE_LOGOUT",
+      "details": "Owner force logged out active device session sess_counter_1",
+      "operator": "Kathir Unit Manager",
+      "timestamp": "2026-07-21T18:16:58.562Z"
+    },
+    {
+      "id": "1784657920748",
+      "action": "FORCE_LOGOUT",
+      "details": "Owner force logged out active device session sess_yv4xux5",
+      "operator": "Kathir Unit Manager",
+      "timestamp": "2026-07-21T18:18:40.748Z"
+    },
+    {
+      "id": "1784711103064",
+      "action": "USER_LOGIN",
+      "details": "User @owner (Kathir Unit Owner) authenticated successfully",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-22T09:05:03.064Z"
+    },
+    {
+      "id": "1784711134369",
+      "action": "USER_LOGIN",
+      "details": "User @counter1 (Counter Desk Operator) authenticated successfully",
+      "operator": "Counter Desk Operator",
+      "timestamp": "2026-07-22T09:05:34.369Z"
+    },
+    {
+      "id": "1784713518274",
+      "action": "USER_LOGIN",
+      "details": "User @manager (Kathir Unit Manager) authenticated successfully",
+      "operator": "Kathir Unit Manager",
+      "timestamp": "2026-07-22T09:45:18.274Z"
+    },
+    {
+      "id": "1784713558244",
+      "action": "USER_LOGIN",
+      "details": "User @counter1 (Counter Desk Operator) authenticated successfully",
+      "operator": "Counter Desk Operator",
+      "timestamp": "2026-07-22T09:45:58.244Z"
+    },
+    {
+      "id": "1784713827078",
+      "action": "USER_LOGIN",
+      "details": "User @owner (Kathir Unit Owner) authenticated successfully",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-22T09:50:27.078Z"
+    },
+    {
+      "id": "1784714291570",
+      "action": "USER_LOGIN",
+      "details": "User @owner (Kathir Unit Owner) authenticated successfully",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-22T09:58:11.570Z"
+    },
+    {
+      "id": "1784714338641",
+      "action": "FORCE_LOGOUT_ALL",
+      "details": "Owner terminated all other live device logins",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-22T09:58:58.641Z"
+    },
+    {
+      "id": "1784714407497",
+      "action": "USER_LOGIN",
+      "details": "User @owner (Kathir Unit Owner) authenticated successfully",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-22T10:00:07.497Z"
+    },
+    {
+      "id": "1784714430322",
+      "action": "USER_LOGIN",
+      "details": "User @manager (Kathir Unit Manager) authenticated successfully",
+      "operator": "Kathir Unit Manager",
+      "timestamp": "2026-07-22T10:00:30.322Z"
+    },
+    {
+      "id": "1784715102475",
+      "action": "USER_LOGIN",
+      "details": "User @manager (Kathir Unit Manager) authenticated successfully",
+      "operator": "Kathir Unit Manager",
+      "timestamp": "2026-07-22T10:11:42.475Z"
+    },
+    {
+      "id": "log_1784718659228_an",
+      "action": "Update Measurements Matrix",
+      "details": "Updated fabric measurement options (Inch: 22 items, CM: 19 items)",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-22T11:10:59.228Z"
+    },
+    {
+      "id": "log_1784718675382_pi",
+      "action": "Update Measurements Matrix",
+      "details": "Updated fabric measurement options (Inch: 22 items, CM: 19 items)",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-22T11:11:15.382Z"
+    },
+    {
+      "id": "log_1784718679426_7x",
+      "action": "Update Measurements Matrix",
+      "details": "Updated fabric measurement options (Inch: 22 items, CM: 19 items)",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-22T11:11:19.426Z"
+    },
+    {
+      "id": "1784719456706",
+      "action": "FORCE_LOGOUT",
+      "details": "Owner force logged out active device session sess_t4fhrep",
+      "operator": "Kathir Unit Manager",
+      "timestamp": "2026-07-22T11:24:16.706Z"
+    },
+    {
+      "id": "1784719458623",
+      "action": "FORCE_LOGOUT",
+      "details": "Owner force logged out active device session sess_7hw1c69",
+      "operator": "Kathir Unit Manager",
+      "timestamp": "2026-07-22T11:24:18.623Z"
+    },
+    {
+      "id": "1784719478419",
+      "action": "USER_LOGIN",
+      "details": "User @owner (Kathir Unit Owner) authenticated successfully",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-22T11:24:38.419Z"
+    },
+    {
+      "id": "1784720392328",
+      "action": "USER_LOGIN",
+      "details": "User @owner (Kathir Unit Owner) authenticated successfully",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-22T11:39:52.328Z"
+    },
+    {
+      "id": "1784734440477",
+      "action": "USER_LOGIN",
+      "details": "User @owner (Kathir Unit Owner) authenticated successfully",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-22T15:34:00.477Z"
+    },
+    {
+      "id": "1784743728238",
+      "action": "USER_LOGIN",
+      "details": "User @owner (Kathir Unit Owner) authenticated successfully",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-22T18:08:48.238Z"
+    },
+    {
+      "id": "1784743742089",
+      "action": "FORCE_LOGOUT",
+      "details": "Owner force logged out active device session sess_a6cxqyh",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-22T18:09:02.089Z"
+    },
+    {
+      "id": "1784743743861",
+      "action": "FORCE_LOGOUT",
+      "details": "Owner force logged out active device session sess_2yonlbg",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-22T18:09:03.861Z"
+    },
+    {
+      "id": "1784743746790",
+      "action": "FORCE_LOGOUT",
+      "details": "Owner force logged out active device session sess_ggm6wvc",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-22T18:09:06.790Z"
+    },
+    {
+      "id": "1784876471009",
+      "action": "USER_LOGIN",
+      "details": "User @owner (Kathir Unit Owner) authenticated successfully",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-24T07:01:11.009Z"
+    },
+    {
+      "id": "1784914222363",
+      "action": "FORCE_LOGOUT",
+      "details": "Owner force logged out active device session sess_xtes0vz",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-24T17:30:22.363Z"
+    },
+    {
+      "id": "1784914224347",
+      "action": "FORCE_LOGOUT",
+      "details": "Owner force logged out active device session sess_h9yjsyh",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-24T17:30:24.347Z"
+    },
+    {
+      "id": "log_1785004292038_73",
+      "action": "Add Batch Cutting",
+      "details": "Advanced Batch: Recorded 1 rolls of Rib 2x2 cutting totaling 12.00 kg (₹180) for client Arun Textiles",
+      "operator": "Kathir Unit Manager",
+      "timestamp": "2026-07-25T18:31:32.038Z"
+    },
+    {
+      "id": "1785150391792",
+      "action": "USER_LOGIN",
+      "details": "User @owner (Kathir Unit Owner) authenticated successfully",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-27T11:06:31.792Z"
+    },
+    {
+      "id": "1785496268239",
+      "action": "USER_LOGIN",
+      "details": "User @owner (Kathir Unit Owner) authenticated successfully",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-31T11:11:08.239Z"
+    },
+    {
+      "id": "1785497430281",
+      "action": "USER_LOGIN",
+      "details": "User @owner (Kathir Unit Owner) authenticated successfully",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-31T11:30:30.281Z"
+    },
+    {
+      "id": "1785497974912",
+      "action": "FORCE_LOGOUT",
+      "details": "Owner force logged out active device session sess_a2nxdmj",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-31T11:39:34.912Z"
+    },
+    {
+      "id": "1785497976577",
+      "action": "FORCE_LOGOUT",
+      "details": "Owner force logged out active device session sess_1kfsjqy",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-31T11:39:36.577Z"
+    },
+    {
+      "id": "1785497978754",
+      "action": "FORCE_LOGOUT",
+      "details": "Owner force logged out active device session sess_pu5e1os",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-31T11:39:38.754Z"
+    },
+    {
+      "id": "1785498063659",
+      "action": "USER_LOGIN",
+      "details": "User @manager (Kathir Unit Manager) authenticated successfully",
+      "operator": "Kathir Unit Manager",
+      "timestamp": "2026-07-31T11:41:03.659Z"
+    },
+    {
+      "id": "1785521914392",
+      "action": "USER_LOGIN",
+      "details": "User @manager (Kathir Unit Manager) authenticated successfully",
+      "operator": "Kathir Unit Manager",
+      "timestamp": "2026-07-31T18:18:34.392Z"
+    },
+    {
+      "id": "log_1785522927253_9e",
+      "action": "Update Fabric Rates",
+      "details": "Updated fabric pricing matrix (e.g. Rib 1x1: ₹undefined)",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-31T18:35:27.253Z"
+    },
+    {
+      "id": "log_1785523122989_5f",
+      "action": "Delete Worker",
+      "details": "De-listed employee profile Muthu Vel",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-31T18:38:42.990Z"
+    },
+    {
+      "id": "log_1785523147218_sg",
+      "action": "Register Worker",
+      "details": "Added new shop floor worker profile for Muthukumar (wage rate: ₹450)",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-31T18:39:07.218Z"
+    },
+    {
+      "id": "log_1785523171058_p0",
+      "action": "Delete Wage Payment",
+      "details": "Deleted wage payment voucher of ₹500 for worker Ramesh Kumar",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-07-31T18:39:31.058Z"
+    },
+    {
+      "id": "1785551849408",
+      "action": "USER_LOGIN",
+      "details": "User @owner (Kathir Unit Owner) authenticated successfully",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-08-01T02:37:29.408Z"
+    },
+    {
+      "id": "log_1785551638985_qm",
+      "action": "Add Cutting Entry",
+      "details": "Recorded Polyester cutting of 2.3 kg (₹46) for client Rich Fashion",
+      "operator": "Counter Desk Operator",
+      "timestamp": "2026-08-01T02:33:58.985Z"
+    },
+    {
+      "id": "log_1785551600006_xz",
+      "action": "Register Client",
+      "details": "Created new customer profile for Rich Fashion with opening balance of ₹0",
+      "operator": "Counter Desk Operator",
+      "timestamp": "2026-08-01T02:33:20.006Z"
+    },
+    {
+      "id": "log_1785551321302_fx",
+      "action": "Add Cutting Entry",
+      "details": "Recorded Fine cutting of 0.5 kg (₹9) for client Bannari Amman",
+      "operator": "Counter Desk Operator",
+      "timestamp": "2026-08-01T02:28:41.302Z"
+    },
+    {
+      "id": "log_1785551290326_0q",
+      "action": "Register Client",
+      "details": "Created new customer profile for Bannari Amman with opening balance of ₹0",
+      "operator": "Counter Desk Operator",
+      "timestamp": "2026-08-01T02:28:10.326Z"
+    },
+    {
+      "id": "1785943509121",
+      "action": "USER_LOGIN",
+      "details": "User @owner (Kathir Unit Owner) authenticated successfully",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-08-05T15:25:09.121Z"
+    },
+    {
+      "id": "log_1785950149905_q1",
+      "action": "Add Cutting Entry",
+      "details": "Recorded Caada cutting of 2 kg (₹16) for client Arun Textiles",
+      "operator": "Kathir Unit Manager",
+      "timestamp": "2026-08-05T17:15:49.905Z"
+    },
+    {
+      "id": "1785950209433",
+      "action": "USER_LOGIN",
+      "details": "User @counter1 (Counter Desk Operator) authenticated successfully",
+      "operator": "Counter Desk Operator",
+      "timestamp": "2026-08-05T17:16:49.433Z"
+    },
+    {
+      "id": "1785950379440",
+      "action": "USER_LOGIN",
+      "details": "User @owner (Kathir Unit Owner) authenticated successfully",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-08-05T17:19:39.440Z"
+    },
+    {
+      "id": "1786528478092",
+      "action": "USER_LOGIN",
+      "details": "User @counter1 (Counter Desk Operator) authenticated successfully",
+      "operator": "Counter Desk Operator",
+      "timestamp": "2026-08-12T09:54:38.092Z"
+    },
+    {
+      "id": "1786856112393",
+      "action": "USER_LOGIN",
+      "details": "User @owner (Kathir Unit Owner) authenticated successfully",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-08-16T04:55:12.393Z"
+    },
+    {
+      "id": "log_1786982408065_3z",
+      "action": "Add Cutting Entry",
+      "details": "Recorded Fine Fabric cutting of 20 kg (₹400) for client Arun Textiles",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-08-17T16:00:08.065Z"
+    },
+    {
+      "id": "1787415279975",
+      "action": "FORCE_LOGOUT",
+      "details": "Owner force logged out active device session sess_rufu1yd",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-08-22T16:14:39.975Z"
+    },
+    {
+      "id": "1787415283736",
+      "action": "FORCE_LOGOUT",
+      "details": "Owner force logged out active device session sess_os9yr06",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-08-22T16:14:43.736Z"
+    },
+    {
+      "id": "1787415285340",
+      "action": "FORCE_LOGOUT",
+      "details": "Owner force logged out active device session sess_xu8k02h",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-08-22T16:14:45.340Z"
+    },
+    {
+      "id": "1787415288749",
+      "action": "FORCE_LOGOUT",
+      "details": "Owner force logged out active device session sess_ygalf9u",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-08-22T16:14:48.749Z"
+    },
+    {
+      "id": "1787415290291",
+      "action": "FORCE_LOGOUT",
+      "details": "Owner force logged out active device session sess_fcj9xxk",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-08-22T16:14:50.291Z"
+    },
+    {
+      "id": "1787734673313",
+      "action": "USER_LOGIN",
+      "details": "User @counter1 (Counter Desk Operator) authenticated successfully",
+      "operator": "Counter Desk Operator",
+      "timestamp": "2026-08-26T08:57:53.313Z"
+    },
+    {
+      "id": "1787735739359",
+      "action": "USER_LOGIN",
+      "details": "User @counter1 (Counter Desk Operator) authenticated successfully",
+      "operator": "Counter Desk Operator",
+      "timestamp": "2026-08-26T09:15:39.359Z"
+    },
+    {
+      "id": "1788625570697",
+      "action": "USER_LOGIN",
+      "details": "User @owner (Kathir Unit Owner) authenticated successfully",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-09-05T16:26:10.697Z"
+    },
+    {
+      "id": "1789308792307",
+      "action": "USER_LOGIN",
+      "details": "User @owner (Kathir Unit Owner) authenticated successfully",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-09-13T14:13:12.307Z"
+    },
+    {
+      "id": "1789309198904",
+      "action": "USER_LOGIN",
+      "details": "User @owner (Kathir Unit Owner) authenticated successfully",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-09-13T14:19:58.904Z"
+    },
+    {
+      "id": "1789310188038",
+      "action": "USER_LOGIN",
+      "details": "User @owner (Kathir Unit Owner) authenticated successfully",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-09-13T14:36:28.038Z"
+    },
+    {
+      "id": "1796044377149",
+      "action": "USER_LOGIN",
+      "details": "User @owner (Kathir Unit Owner) authenticated successfully",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-11-30T13:12:57.149Z"
+    },
+    {
+      "id": "log_1796046353760_uc",
+      "action": "Add Cutting Entry",
+      "details": "Recorded Custom cutting of 3.6 kg (₹64.8) for client pavithra",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-11-30T13:45:53.760Z"
+    },
+    {
+      "id": "log_1796046569658_vq",
+      "action": "Add Cutting Entry",
+      "details": "Recorded Custom cutting of 10.6 kg (₹190.8) for client jj annai",
+      "operator": "Kathir Unit Owner",
+      "timestamp": "2026-11-30T13:49:29.658Z"
+    }
+  ],
+  "userAccounts": [
+    {
+      "id": "usr_owner",
+      "role": "Owner",
+      "fullName": "Kathir Unit Owner",
+      "isActive": true,
+      "username": "owner",
+      "createdAt": "2026-07-22T09:48:58.011Z",
+      "updatedAt": "2026-07-22T09:59:49.118Z",
+      "permissions": [
+        "all"
+      ],
+      "passwordHash": "8830"
+    },
+    {
+      "id": "usr_manager",
+      "role": "Manager",
+      "fullName": "Kathir Unit Manager",
+      "isActive": true,
+      "username": "manager",
+      "createdAt": "2026-07-22T09:48:58.011Z",
+      "updatedAt": "2026-07-22T09:59:31.852Z",
+      "permissions": [
+        "billing",
+        "reports",
+        "expenses"
+      ],
+      "passwordHash": "8870"
+    },
+    {
+      "id": "usr_counter1",
+      "role": "Operator",
+      "fullName": "Counter Desk Operator",
+      "isActive": true,
+      "username": "counter1",
+      "createdAt": "2026-07-22T09:48:58.011Z",
+      "updatedAt": "2026-07-22T09:59:38.368Z",
+      "permissions": [
+        "billing"
+      ],
+      "passwordHash": "0070"
+    }
+  ],
+  "inchMeasurements": [
+    "1 inch",
+    "1.5 inch",
+    "1.75 inch",
+    "2 inch"
+  ],
+  "cmMeasurements": [
+    "3.2 cm",
+    "3 cm",
+    "2.5 cm",
+    "2 cm"
+  ],
+  "measurementsUpdatedAt": "2026-07-22T11:22:57.550Z",
+  "categoriesUpdatedAt": "2026-07-31T18:36:34.730Z",
+  "expenseCategories": [
+    "Tea/Snacks",
+    "Donate"
+  ],
+  "otcServiceTypes": [
+    "Sample cutting"
+  ],
+  "removedSpecs": {
+    "1": [
+      "21 cm"
+    ]
+  },
+  "deletedIds": [
+    "cust_1784655933503",
+    "tx_1784655956904",
+    "cust_1784657983280",
+    "tx_1785004292035",
+    "tx_1784734757741",
+    "e1",
+    "e2",
+    "e3",
+    "wp1",
+    "tx_journal_1787381496856_21",
+    "tx_1787744224788",
+    "tx_1787744742733",
+    "tx_1796045668658",
+    "tx_1796045740443",
+    "tx_1796046706727"
+  ],
+  "isLinkUpgradeEnforced": true,
+  "upgradedLinkKey": "v2",
+  "updatedAt": "2026-12-01T09:56:48.462Z"
 }

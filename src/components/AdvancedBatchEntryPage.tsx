@@ -3,7 +3,8 @@ import {
   X, Plus, Trash2, Calendar, Layers, Save, Sliders, Play, CornerDownLeft, 
   AlertCircle, Sparkles, Scissors, History, Camera, Upload, Loader2, 
   AlertTriangle, CheckSquare, Square, RefreshCw, FileText, ChevronLeft, 
-  ChevronRight, Clock, ArrowRight, ArrowLeft, Check, Lock, Unlock, DollarSign 
+  ChevronRight, Clock, ArrowRight, ArrowLeft, Check, Lock, Unlock, DollarSign,
+  CreditCard, Filter, CheckCircle2
 } from 'lucide-react';
 import { Customer, FabricRates, BatchItem, Transaction } from '../types';
 import { DEFAULT_INCH_MEASUREMENTS, DEFAULT_CM_MEASUREMENTS } from '../data';
@@ -51,6 +52,9 @@ interface AdvancedBatchEntryPageProps {
   cmMeasurements?: string[];
   removedSpecs?: {[customerId: string]: string[]};
   onRemoveSpec?: (customerId: string, spec: string) => void;
+  onToggleCredit?: (txId: string) => void;
+  activeRate?: string;
+  onChangeActiveRate?: (rateStr: string) => void;
 }
 
 export default function AdvancedBatchEntryPage({
@@ -64,19 +68,39 @@ export default function AdvancedBatchEntryPage({
   inchMeasurements = DEFAULT_INCH_MEASUREMENTS,
   cmMeasurements = DEFAULT_CM_MEASUREMENTS,
   removedSpecs = {},
-  onRemoveSpec
+  onRemoveSpec,
+  onToggleCredit,
+  activeRate = '15',
+  onChangeActiveRate
 }: AdvancedBatchEntryPageProps) {
   const actualInchMeasurements = inchMeasurements.length > 0 ? inchMeasurements : DEFAULT_INCH_MEASUREMENTS;
   const actualCmMeasurements = cmMeasurements.length > 0 ? cmMeasurements : DEFAULT_CM_MEASUREMENTS;
 
   // Config states
   const [customerId, setCustomerId] = useState('');
-  const [fabricType, setFabricType] = useState('Rib 2x2');
-  const [commonRate, setCommonRate] = useState('12');
+  const [fabricType, setFabricType] = useState('Fine Fabric');
+  const [commonRate, setCommonRate] = useState(activeRate || '15');
   const [specification, setSpecification] = useState('');
   const [tag, setTag] = useState<'Regular' | 'Urgent'>('Regular');
   const [customDate, setCustomDate] = useState('');
   const [note, setNote] = useState('');
+
+  // Sync Active Rate helper (updates both Advanced page & main Cutting Entry Form active rate)
+  const applyActiveRate = (val: string) => {
+    setCommonRate(val);
+    if (onChangeActiveRate) {
+      onChangeActiveRate(val);
+    }
+  };
+
+  // Credit filter & right-panel view states
+  const [creditFilter, setCreditFilter] = useState<'all' | 'credit'>('all');
+  const [rightPanelTab, setRightPanelTab] = useState<'batch' | 'saved'>('saved');
+  const [entryScope, setEntryScope] = useState<'client' | 'all'>('all');
+
+  // Row refs for ArrowUp/ArrowDown + Enter/Space Credit toggling
+  const savedRowRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const batchRowRefs = useRef<Array<HTMLDivElement | null>>([]);
 
   // Step-by-Step Guided State (1: Calendar/Date, 2: Weight, 3: Measurement, 4: Rate)
   const [currentStep, setCurrentStep] = useState<1 | 2 | 3 | 4>(1);
@@ -95,8 +119,13 @@ export default function AdvancedBatchEntryPage({
   const [rollMeasurement, setRollMeasurement] = useState('24 inch');
   const [rollRate, setRollRate] = useState('');
 
+  // Quick Batch Roll Entry state (moved from main Cutting Entry Form so nothing is deleted)
+  const [quickBatchSubMode, setQuickBatchSubMode] = useState<'text' | 'touch'>('text');
+  const [quickBatchRawText, setQuickBatchRawText] = useState('');
+  const [quickTouchWeight, setQuickTouchWeight] = useState('');
+
   // Matrix and suggestion states
-  const [matrixTab, setMatrixTab] = useState<'inch' | 'cm'>('inch');
+  const [matrixTab, setMatrixTab] = useState<'inch' | 'cm'>('cm');
   const [historySuggestions, setHistorySuggestions] = useState<string[]>([]);
 
   // Input references for auto-focusing across steps
@@ -108,8 +137,8 @@ export default function AdvancedBatchEntryPage({
   const longPressTimerRef = useRef<any>(null);
   const longPressTriggeredRef = useRef(false);
 
-  // OCR states
-  const [entryMode, setEntryMode] = useState<'manual' | 'ocr'>('manual');
+  // Entry mode tabs: Guided Step-by-Step | Batch Roll Entry (Text/Touch) | AI OCR
+  const [entryMode, setEntryMode] = useState<'manual' | 'quickBatch' | 'ocr'>('manual');
   const [isRateSuggestionsModalOpen, setIsRateSuggestionsModalOpen] = useState(false);
 
   const clientRateSuggestions = React.useMemo(() => {
@@ -259,10 +288,9 @@ export default function AdvancedBatchEntryPage({
       setCustomerId(initialCustId);
       prevCustomerIdRef.current = initialCustId;
 
-      const initialFabric = 'Rib 2x2';
+      const initialFabric = 'Fine Fabric';
       setFabricType(initialFabric);
-      const stdRate = rates[initialFabric as keyof FabricRates] ?? 12;
-      setCommonRate(stdRate.toString());
+      setCommonRate(activeRate || '15');
 
       const now = new Date();
       setCustomDate(getFormattedLocalDateTime(now));
@@ -270,6 +298,8 @@ export default function AdvancedBatchEntryPage({
       setBatchItems([]);
       setRollWeight('');
       setRollRate('');
+      setQuickBatchRawText('');
+      setQuickTouchWeight('');
       setNote('');
       setSpecification('');
       setTag('Regular');
@@ -277,9 +307,12 @@ export default function AdvancedBatchEntryPage({
       setWeightError('');
       setLastAddedToast(null);
       setCurrentStep(1);
+      setCreditFilter('all');
+      setEntryScope(selectedCustomerId ? 'client' : 'all');
+      setRightPanelTab('saved');
     }
     prevIsOpenRef.current = isOpen;
-  }, [isOpen, selectedCustomerId, customers, rates]);
+  }, [isOpen, selectedCustomerId, customers, rates, activeRate]);
 
   // Extract previous measurement suggestions for this specific customer
   useEffect(() => {
@@ -458,10 +491,15 @@ export default function AdvancedBatchEntryPage({
       id: `bi_adv_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
       weight: w,
       measurement: finalMeas,
-      rate: finalRate
+      rate: finalRate,
+      isCredit: false
     };
 
     setBatchItems(prev => [...prev, newItem]);
+    setRightPanelTab('batch');
+    if (rollRate !== '' && !isNaN(enteredRateNum) && enteredRateNum > 0) {
+      setCommonRate(String(enteredRateNum));
+    }
     setLastAddedToast({
       weight: w,
       measurement: finalMeas,
@@ -469,7 +507,7 @@ export default function AdvancedBatchEntryPage({
       count: batchItems.length + 1
     });
 
-    // Reset roll weight & rate for the next roll
+    // Reset roll weight for the next roll; keep active rate selected
     setRollWeight('');
     setRollRate('');
     setWeightError('');
@@ -502,6 +540,14 @@ export default function AdvancedBatchEntryPage({
 
   const handleDeleteRoll = (id: string) => {
     setBatchItems(batchItems.filter(item => item.id !== id));
+  };
+
+  const handleToggleDraftRollCredit = (id: string) => {
+    setBatchItems(prev =>
+      prev.map(item =>
+        item.id === id ? { ...item, isCredit: !item.isCredit } : item
+      )
+    );
   };
 
   const handleClearBatch = () => {
@@ -537,36 +583,79 @@ export default function AdvancedBatchEntryPage({
     setRollWeight('');
     setRollRate('');
     setCurrentStep(1);
-    onClose();
+    setRightPanelTab('saved');
   };
 
   if (!isOpen) return null;
 
-  // Computations
+  // Computations for Current Batch
   const totalWeight = batchItems.reduce((sum, item) => sum + item.weight, 0);
   const totalCost = batchItems.reduce((sum, item) => sum + (item.weight * (item.rate ?? activeDefaultRate)), 0);
+  const draftCreditItems = batchItems.filter(item => item.isCredit);
+  const draftCreditAmount = draftCreditItems.reduce((sum, item) => sum + (item.weight * (item.rate ?? activeDefaultRate)), 0);
+
+  // Saved Cutting Entries (Database-persisted)
+  const scopedSavedEntries = transactions
+    .filter(tx => tx.type === 'cutting' && (entryScope === 'all' || !customerId || tx.customerId === customerId))
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  const savedCreditEntries = scopedSavedEntries.filter(tx => Boolean(tx.isCredit));
+  const savedCreditAmount = savedCreditEntries.reduce((sum, tx) => sum + Math.abs(tx.amount || 0), 0);
+
+  // Combined Total Credit Amount shown at the top
+  const totalCreditAmount = savedCreditAmount + draftCreditAmount;
+  const totalCreditCount = savedCreditEntries.length + draftCreditItems.length;
+
+  // Filtered Lists according to creditFilter
+  const visibleBatchItems = creditFilter === 'credit' ? draftCreditItems : batchItems;
+  const visibleSavedEntries = creditFilter === 'credit' ? savedCreditEntries : scopedSavedEntries;
 
   // Save Lock / Unlock logic
   const isSaveUnlocked = Boolean(customerId && batchItems.length > 0);
 
+  const formatEntryDate = (tx: Transaction) => {
+    if (tx.date && /^\d{4}-\d{2}-\d{2}$/.test(tx.date)) {
+      const [y, m, d] = tx.date.split('-').map(Number);
+      return new Date(y, m - 1, d).toLocaleDateString('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric'
+      });
+    }
+    return new Date(tx.createdAt).toLocaleDateString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric'
+    });
+  };
+
   return (
-    <div className="fixed inset-0 bg-slate-900/90 backdrop-blur-md z-[250] flex flex-col h-screen overflow-hidden">
+    <div
+      className="fixed inset-0 bg-slate-900/90 backdrop-blur-md z-[250] flex flex-col h-screen overflow-hidden"
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === 'Escape' && !isRateSuggestionsModalOpen) {
+          e.preventDefault();
+          onClose();
+        }
+      }}
+    >
       
       {/* Top Header */}
-      <div className="bg-slate-900 border-b border-slate-800 px-6 py-4 flex items-center justify-between shrink-0">
+      <div className="bg-slate-900 border-b border-slate-800 px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3">
           <div className="p-2.5 bg-indigo-600 rounded-2xl text-white shadow-lg shadow-indigo-600/30">
             <Layers size={22} />
           </div>
           <div>
-            <h2 className="text-lg font-black text-white tracking-tight flex items-center gap-2">
-              <span>Advanced Data Entry Workspace</span>
+            <h2 className="text-base sm:text-lg font-black text-white tracking-tight flex flex-wrap items-center gap-2">
+              <span>Advanced Data Entry & Credit Manager</span>
               <span className="text-[10px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-2.5 py-0.5 rounded-full font-black uppercase tracking-wider">
-                Step-by-Step Rapid Mode
+                Step-by-Step + Credit Tracking
               </span>
             </h2>
             <p className="text-xs text-slate-400">
-              Guided flow: <strong>1. Select Date</strong> ➔ <strong>2. Enter Weight</strong> ➔ <strong>3. Choose Measurement</strong> ➔ <strong>Save</strong>
+              Guided flow: <strong>1. Date</strong> ➔ <strong>2. Weight</strong> ➔ <strong>3. Measurement</strong> ➔ <strong>4. Rate</strong> • Mark any entry as Credit or Paid
             </p>
           </div>
         </div>
@@ -574,10 +663,102 @@ export default function AdvancedBatchEntryPage({
         <button
           onClick={onClose}
           className="p-2.5 bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white rounded-xl transition-colors cursor-pointer"
-          title="Exit Batch Entry"
+          title="Exit Advanced Page"
         >
           <X size={18} />
         </button>
+      </div>
+
+      {/* TOP CREDIT SUMMARY & FILTER BAR */}
+      <div className="bg-slate-950 border-b border-slate-800 px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        {/* Total Credit Amount Display */}
+        <div className="flex items-center gap-3 bg-rose-500/10 border border-rose-500/30 px-4 py-2 rounded-2xl">
+          <div className="p-2 bg-rose-600/20 text-rose-400 rounded-xl">
+            <CreditCard size={18} />
+          </div>
+          <div>
+            <div className="text-[10px] font-black uppercase tracking-wider text-rose-300 flex items-center gap-1.5">
+              <span>Total Credit (Unpaid)</span>
+              <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-mono">
+                {totalCreditCount} {totalCreditCount === 1 ? 'Entry' : 'Entries'}
+              </span>
+            </div>
+            <div className="text-xl sm:text-2xl font-black font-mono text-rose-400 leading-tight">
+              ₹{totalCreditAmount.toLocaleString('en-IN')}
+            </div>
+          </div>
+        </div>
+
+        {/* Credit Filter Controls & Scope Switch */}
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Scope: Active Client vs All Clients */}
+          {customerId && (
+            <div className="flex items-center bg-slate-900 p-1 rounded-xl border border-slate-800">
+              <button
+                type="button"
+                onClick={() => setEntryScope('client')}
+                className={`px-2.5 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer ${
+                  entryScope === 'client'
+                    ? 'bg-slate-700 text-white shadow'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Selected Client
+              </button>
+              <button
+                type="button"
+                onClick={() => setEntryScope('all')}
+                className={`px-2.5 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer ${
+                  entryScope === 'all'
+                    ? 'bg-slate-700 text-white shadow'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                All Clients
+              </button>
+            </div>
+          )}
+
+          {/* Filter: All Entries vs Credit Only */}
+          <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800">
+            <span className="text-[9px] font-black uppercase tracking-wider text-slate-500 px-2 flex items-center gap-1">
+              <Filter size={11} />
+              <span>Filter:</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setCreditFilter('all')}
+              className={`px-3 py-1.5 rounded-lg text-[11px] font-black uppercase tracking-wider transition-all cursor-pointer ${
+                creditFilter === 'all'
+                  ? 'bg-indigo-600 text-white shadow'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              All Entries
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCreditFilter('credit');
+                if (draftCreditItems.length === 0) {
+                  setRightPanelTab('saved');
+                }
+              }}
+              className={`px-3 py-1.5 rounded-lg text-[11px] font-black uppercase tracking-wider transition-all cursor-pointer flex items-center gap-1.5 ${
+                creditFilter === 'credit'
+                  ? 'bg-rose-600 text-white shadow shadow-rose-600/30'
+                  : 'text-rose-300 hover:bg-rose-500/10'
+              }`}
+            >
+              <span>Credit Only</span>
+              <span className={`px-1.5 py-0.2 rounded-full text-[9px] font-mono ${
+                creditFilter === 'credit' ? 'bg-white/20 text-white' : 'bg-rose-500/20 text-rose-300'
+              }`}>
+                {totalCreditCount}
+              </span>
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Main Content Layout */}
@@ -586,31 +767,43 @@ export default function AdvancedBatchEntryPage({
         {/* Left Side: Step-by-Step Rapid Workspace Controls */}
         <div className="w-full lg:w-[58%] p-6 overflow-y-auto border-r border-slate-800/50 flex flex-col gap-5 scrollbar-thin">
           
-          {/* Navigation Tabs (Manual Guided Mode vs OCR Scanner) */}
-          <div className="flex bg-slate-900/80 p-1 rounded-2xl border border-slate-800 shrink-0 shadow-sm">
+          {/* Navigation Tabs (Guided | Batch Roll Entry | OCR Scanner) */}
+          <div className="grid grid-cols-3 bg-slate-900/80 p-1 rounded-2xl border border-slate-800 shrink-0 shadow-sm gap-1">
             <button
               type="button"
               onClick={() => setEntryMode('manual')}
-              className={`flex-1 py-2.5 text-xs font-black uppercase tracking-wider rounded-xl transition-all cursor-pointer flex items-center justify-center gap-2 ${
+              className={`py-2.5 px-2 text-[11px] font-black uppercase tracking-wider rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
                 entryMode === 'manual'
                   ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              <Sliders size={14} />
-              <span>Guided Rapid Entry (Step 1 ➔ 2 ➔ 3)</span>
+              <Sliders size={13} />
+              <span className="truncate">Guided Entry</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setEntryMode('quickBatch')}
+              className={`py-2.5 px-2 text-[11px] font-black uppercase tracking-wider rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                entryMode === 'quickBatch'
+                  ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Layers size={13} />
+              <span className="truncate">Batch Roll Mode</span>
             </button>
             <button
               type="button"
               onClick={() => setEntryMode('ocr')}
-              className={`flex-1 py-2.5 text-xs font-black uppercase tracking-wider rounded-xl transition-all cursor-pointer flex items-center justify-center gap-2 ${
+              className={`py-2.5 px-2 text-[11px] font-black uppercase tracking-wider rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
                 entryMode === 'ocr'
                   ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              <Camera size={14} />
-              <span>AI Handwritten Photo Scanner</span>
+              <Camera size={13} />
+              <span className="truncate">Photo OCR</span>
             </button>
           </div>
 
@@ -682,12 +875,12 @@ export default function AdvancedBatchEntryPage({
                 </select>
               </div>
 
-              {/* Common Batch Rate (₹ / kg) */}
-              <div className="bg-slate-950/70 p-2.5 rounded-2xl border border-emerald-500/30 flex flex-col justify-between">
-                <div className="flex items-center justify-between mb-1">
+              {/* Active Rate & Presets (Synced with main Cutting Entry Form) */}
+              <div className="bg-slate-950/70 p-2.5 rounded-2xl border border-emerald-500/30 flex flex-col justify-between gap-1.5">
+                <div className="flex items-center justify-between">
                   <label className="text-[10px] font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1">
                     <DollarSign size={12} className="text-emerald-400" />
-                    <span>Common Rate *</span>
+                    <span>Active Rate *</span>
                   </label>
                   {customerId && (
                     <button
@@ -696,7 +889,7 @@ export default function AdvancedBatchEntryPage({
                       className="text-[9px] font-black text-indigo-400 hover:text-indigo-300 flex items-center gap-0.5 cursor-pointer underline"
                     >
                       <History size={10} />
-                      <span>Past Rates</span>
+                      <span>All History</span>
                     </button>
                   )}
                 </div>
@@ -709,9 +902,16 @@ export default function AdvancedBatchEntryPage({
                     <input
                       type="number"
                       step="any"
-                      placeholder="12.00"
+                      placeholder="15"
                       value={commonRate}
-                      onChange={(e) => setCommonRate(e.target.value)}
+                      onFocus={(e) => {
+                        e.currentTarget.select();
+                        e.currentTarget.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') e.preventDefault();
+                      }}
+                      onChange={(e) => applyActiveRate(e.target.value)}
                       className="w-full pl-6 pr-9 py-1.5 bg-slate-800 border border-slate-700 focus:border-emerald-400 rounded-xl text-xs font-black font-mono text-white outline-none shadow-sm"
                     />
                     <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[9px] font-bold text-slate-400 uppercase">
@@ -736,38 +936,49 @@ export default function AdvancedBatchEntryPage({
                   )}
                 </div>
 
-                {/* Quick rate shortcut chips */}
-                <div className="flex items-center gap-1 mt-1.5 overflow-x-auto scrollbar-none">
-                  <span className="text-[8px] font-bold uppercase text-slate-500 shrink-0">Quick:</span>
-                  {clientRateSuggestions.slice(0, 2).map(s => (
+                {/* Active Rate Preset Buttons (Moved from Main Form) */}
+                <div className="flex flex-wrap items-center gap-1">
+                  {['12', '14', '15', '17', '18', '20', '25'].map(preset => (
                     <button
-                      key={`sug_${s.rate}_${s.fabricType}`}
+                      key={`adv_preset_${preset}`}
                       type="button"
-                      onClick={() => {
-                        setCommonRate(s.rate.toString());
-                        if (s.fabricType && Object.keys(rates).includes(s.fabricType)) {
-                          setFabricType(s.fabricType);
-                        }
-                      }}
-                      className={`px-1.5 py-0.5 rounded text-[8px] font-mono font-bold border transition-colors cursor-pointer ${
-                        commonRate === s.rate.toString()
-                          ? 'bg-emerald-600 text-white border-transparent'
-                          : 'bg-slate-800 hover:bg-slate-750 text-slate-300 border-slate-700'
+                      onClick={() => applyActiveRate(preset)}
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-black border transition-colors cursor-pointer ${
+                        commonRate === preset
+                          ? 'bg-emerald-600 text-white border-transparent shadow-sm'
+                          : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
                       }`}
                     >
-                      ₹{s.rate}
+                      ₹{preset}
                     </button>
                   ))}
-                  {rates[fabricType as keyof FabricRates] && (
-                    <button
-                      type="button"
-                      onClick={() => setCommonRate((rates[fabricType as keyof FabricRates] || 0).toString())}
-                      className="px-1.5 py-0.5 rounded text-[8px] font-mono font-bold bg-indigo-900/50 hover:bg-indigo-900 text-indigo-300 border border-indigo-700/50 cursor-pointer"
-                    >
-                      Std: ₹{rates[fabricType as keyof FabricRates]}
-                    </button>
-                  )}
                 </div>
+
+                {/* Preferred Rates (Ledger History) */}
+                {clientRateSuggestions.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-slate-800/70">
+                    <span className="text-[8px] font-black uppercase text-indigo-400 shrink-0">Preferred:</span>
+                    {clientRateSuggestions.slice(0, 5).map(s => (
+                      <button
+                        key={`sug_${s.rate}_${s.fabricType}`}
+                        type="button"
+                        onClick={() => {
+                          applyActiveRate(s.rate.toString());
+                          if (s.fabricType && Object.keys(rates).includes(s.fabricType)) {
+                            setFabricType(s.fabricType);
+                          }
+                        }}
+                        className={`px-1.5 py-0.5 rounded text-[8px] font-mono font-bold border transition-colors cursor-pointer ${
+                          commonRate === s.rate.toString()
+                            ? 'bg-indigo-600 text-white border-transparent'
+                            : 'bg-slate-800 hover:bg-slate-700 text-indigo-200 border-indigo-500/30'
+                        }`}
+                      >
+                        ₹{s.rate} ({s.fabricType.slice(0, 6)})
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
             </div>
@@ -1149,8 +1360,17 @@ export default function AdvancedBatchEntryPage({
                         ref={weightInputRef}
                         type="number"
                         step="any"
+                        inputMode="decimal"
+                        enterKeyHint="next"
                         placeholder="0.00"
                         value={rollWeight}
+                        onFocus={(e) => {
+                          e.currentTarget.select();
+                          e.currentTarget.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'ArrowUp' || e.key === 'ArrowDown') e.preventDefault();
+                        }}
                         onChange={(e) => {
                           setRollWeight(e.target.value);
                           if (weightError) setWeightError('');
@@ -1475,8 +1695,17 @@ export default function AdvancedBatchEntryPage({
                           ref={rateInputRef}
                           type="number"
                           step="any"
+                          inputMode="decimal"
+                          enterKeyHint="done"
                           placeholder={(commonRate || activeDefaultRate).toString()}
                           value={rollRate !== '' ? rollRate : commonRate}
+                          onFocus={(e) => {
+                            e.currentTarget.select();
+                            e.currentTarget.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'ArrowUp' || e.key === 'ArrowDown') e.preventDefault();
+                          }}
                           onChange={(e) => {
                             setRollRate(e.target.value);
                             if (rateError) setRateError('');
@@ -1603,6 +1832,184 @@ export default function AdvancedBatchEntryPage({
                 </div>
               )}
 
+            </div>
+          ) : entryMode === 'quickBatch' ? (
+            /* BATCH ROLL ENTRY MODE (Text Area & Touch Pad + Preferred Widths moved from main form) */
+            <div className="bg-slate-900 border border-indigo-500/30 p-5 rounded-3xl space-y-4 shadow-xl">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-black text-white uppercase tracking-wider flex items-center gap-2">
+                    <Layers size={15} className="text-indigo-400" />
+                    <span>Batch Roll Entry Mode</span>
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Add multiple rolls quickly via text list or touch pad using Preferred Widths & Active Rate.
+                  </p>
+                </div>
+
+                <div className="flex bg-slate-950 p-1 rounded-xl border border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setQuickBatchSubMode('text')}
+                    className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase cursor-pointer ${
+                      quickBatchSubMode === 'text' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Text Area
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQuickBatchSubMode('touch')}
+                    className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase cursor-pointer ${
+                      quickBatchSubMode === 'touch' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Touch Pad
+                  </button>
+                </div>
+              </div>
+
+              {/* Preferred Widths (Ledger History) */}
+              <div className="space-y-1.5 bg-slate-950/60 p-3 rounded-2xl border border-slate-800">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-indigo-400 flex items-center gap-1">
+                    <History size={11} />
+                    <span>Preferred Widths (Ledger History):</span>
+                  </span>
+                  <span className="text-[9px] font-mono text-slate-400">Active: {rollMeasurement || 'None'}</span>
+                </div>
+                {historySuggestions.length === 0 ? (
+                  <span className="text-[10px] text-slate-500 italic block">No previous widths logged for this client yet</span>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {historySuggestions.map((m, idx) => (
+                      <button
+                        key={`qb_width_${m}`}
+                        type="button"
+                        onClick={() => setRollMeasurement(m)}
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-all cursor-pointer ${
+                          rollMeasurement === m
+                            ? 'bg-emerald-600 text-white border-transparent'
+                            : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-indigo-400'
+                        }`}
+                      >
+                        #{idx + 1} {m}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {quickBatchSubMode === 'text' ? (
+                <div className="space-y-3">
+                  <textarea
+                    rows={3}
+                    value={quickBatchRawText}
+                    onChange={(e) => setQuickBatchRawText(e.target.value)}
+                    placeholder="Type roll weights separated by spaces or commas e.g.: 10.2, 14.5, 9.8, 12"
+                    className="w-full p-3.5 bg-slate-950 border border-slate-800 focus:border-indigo-500 rounded-2xl text-sm font-mono font-bold text-white outline-none"
+                  />
+                  {(() => {
+                    const parsed = quickBatchRawText
+                      .split(/[\s,+/]+/)
+                      .map(v => parseFloat(v.trim()))
+                      .filter(n => !isNaN(n) && n > 0);
+                    const autoRule = calculateMeasurementRate(rollMeasurement, fabricType);
+                    const useRate = autoRule && autoRule.rate > 0 ? autoRule.rate : activeDefaultRate;
+                    return (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-xs font-mono text-slate-300">
+                          {parsed.length > 0 ? (
+                            <>
+                              <strong className="text-indigo-400">{parsed.length} rolls</strong> • {parsed.reduce((a, b) => a + b, 0).toFixed(2)} kg @ ₹{useRate}/kg
+                            </>
+                          ) : (
+                            <span className="text-slate-500">Enter weights above to add to batch</span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={parsed.length === 0}
+                          onClick={() => {
+                            const newRolls: BatchItem[] = parsed.map((w, idx) => ({
+                              id: `bi_qb_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+                              weight: w,
+                              measurement: rollMeasurement || undefined,
+                              rate: useRate,
+                              isCredit: false
+                            }));
+                            setBatchItems(prev => [...prev, ...newRolls]);
+                            setQuickBatchRawText('');
+                            setRightPanelTab('batch');
+                          }}
+                          className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Plus size={14} />
+                          <span>Add {parsed.length || ''} Rolls to Batch</span>
+                        </button>
+                      </div>
+                    );
+                  })()}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between bg-slate-950 p-3 rounded-2xl border border-slate-800">
+                    <span className="text-[10px] font-black uppercase text-slate-400">Punched Weight:</span>
+                    <span className="text-2xl font-mono font-black text-indigo-400">{quickTouchWeight || '0.00'} kg</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {['7', '8', '9', '4', '5', '6', '1', '2', '3', '0', '.', 'Bksp'].map(k => (
+                      <button
+                        key={`qtk_${k}`}
+                        type="button"
+                        onClick={() => {
+                          if (k === 'Bksp') setQuickTouchWeight(prev => prev.slice(0, -1));
+                          else if (k === '.' && quickTouchWeight.includes('.')) return;
+                          else setQuickTouchWeight(prev => prev + k);
+                        }}
+                        className="py-2.5 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-sm font-mono font-black border border-slate-700 cursor-pointer"
+                      >
+                        {k}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setQuickTouchWeight('')}
+                      className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-black uppercase cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!quickTouchWeight || parseFloat(quickTouchWeight) <= 0}
+                      onClick={() => {
+                        const w = parseFloat(quickTouchWeight);
+                        if (isNaN(w) || w <= 0) return;
+                        const autoRule = calculateMeasurementRate(rollMeasurement, fabricType);
+                        const useRate = autoRule && autoRule.rate > 0 ? autoRule.rate : activeDefaultRate;
+                        setBatchItems(prev => [
+                          ...prev,
+                          {
+                            id: `bi_qtp_${Date.now()}`,
+                            weight: w,
+                            measurement: rollMeasurement || undefined,
+                            rate: useRate,
+                            isCredit: false
+                          }
+                        ]);
+                        setQuickTouchWeight('');
+                        setRightPanelTab('batch');
+                      }}
+                      className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded-xl text-xs font-black uppercase flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Plus size={14} />
+                      <span>Add Roll to Batch</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             /* AI Handwritten Photo Scanner Section */
@@ -1835,76 +2242,306 @@ export default function AdvancedBatchEntryPage({
 
         </div>
 
-        {/* Right Side: Rolls Feed, Totals, Save Unlock Panel */}
-        <div className="w-full lg:w-[42%] bg-slate-900/40 p-6 flex flex-col justify-between overflow-hidden">
+        {/* Right Side: Saved Entries + Current Batch Rolls Feed, Credit Toggle, Totals, Save Unlock Panel */}
+        <div className="w-full lg:w-[42%] bg-slate-900/40 p-5 sm:p-6 flex flex-col justify-between overflow-hidden">
           
-          {/* Rolls Feed Section */}
-          <div className="flex-1 flex flex-col overflow-hidden gap-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-black uppercase tracking-widest text-slate-300 flex items-center gap-2">
-                <span>Rolls Added to Batch</span>
-                <span className="text-[10px] bg-indigo-500/20 text-indigo-300 px-2.5 py-0.5 rounded-full font-bold">
-                  {batchItems.length} Rolls
-                </span>
-              </h3>
-              
-              {batchItems.length > 0 && (
-                <button
-                  onClick={handleClearBatch}
-                  className="text-[9px] font-black text-slate-500 hover:text-red-400 uppercase tracking-wider cursor-pointer"
-                >
-                  Clear All
-                </button>
-              )}
+          {/* Right Panel Tab Switcher: Saved Entries (DB) vs Current Batch Rolls */}
+          <div className="flex-1 flex flex-col overflow-hidden gap-3.5">
+            <div className="flex items-center justify-between gap-2 bg-slate-950/90 p-1 rounded-2xl border border-slate-800 shrink-0">
+              <button
+                type="button"
+                onClick={() => setRightPanelTab('saved')}
+                className={`flex-1 py-2 px-3 rounded-xl text-[11px] font-black uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                  rightPanelTab === 'saved'
+                    ? 'bg-indigo-600 text-white shadow'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <FileText size={13} />
+                <span>Saved Entries ({visibleSavedEntries.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setRightPanelTab('batch')}
+                className={`flex-1 py-2 px-3 rounded-xl text-[11px] font-black uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                  rightPanelTab === 'batch'
+                    ? 'bg-indigo-600 text-white shadow'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Layers size={13} />
+                <span>Current Batch ({visibleBatchItems.length})</span>
+              </button>
             </div>
 
-            {batchItems.length === 0 ? (
-              <div className="flex-1 border border-dashed border-slate-800 rounded-3xl flex flex-col items-center justify-center p-6 text-slate-500">
-                <Layers size={38} className="text-slate-700 stroke-[1.5] mb-2 animate-pulse" />
-                <span className="text-xs font-black text-slate-400">Batch is currently empty</span>
-                <span className="text-[10px] text-slate-500 text-center mt-1 max-w-[220px]">
-                  Follow <strong>Step 1 (Date)</strong> ➔ <strong>Step 2 (Weight)</strong> ➔ <strong>Step 3 (Width)</strong> to add rolls.
-                </span>
+            {rightPanelTab === 'saved' ? (
+              /* SAVED DATABASE ENTRIES WITH ONE-TAP MARK AS CREDIT TOGGLE */
+              <div className="flex-1 flex flex-col overflow-hidden gap-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">
+                    {creditFilter === 'credit' ? 'Filtered: Credit (Unpaid) Entries Only' : 'All Saved Cutting Entries'}
+                    <span className="hidden sm:inline text-slate-500 font-bold normal-case ml-2">
+                      (↑/↓ move, Enter/Space toggles Credit)
+                    </span>
+                  </span>
+                  <span className="text-[10px] font-mono font-bold text-rose-400 shrink-0">
+                    {savedCreditEntries.length} Credit • ₹{savedCreditAmount.toLocaleString('en-IN')}
+                  </span>
+                </div>
+
+                {visibleSavedEntries.length === 0 ? (
+                  <div className="flex-1 border border-dashed border-slate-800 rounded-3xl flex flex-col items-center justify-center p-6 text-slate-500 text-center">
+                    <CreditCard size={34} className="text-slate-700 stroke-[1.5] mb-2" />
+                    <span className="text-xs font-black text-slate-400">
+                      {creditFilter === 'credit' ? 'No Credit entries found' : 'No saved cutting entries yet'}
+                    </span>
+                    <span className="text-[10px] text-slate-500 mt-1 max-w-[240px]">
+                      {creditFilter === 'credit'
+                        ? 'Switch filter back to "All Entries" and tap "Mark as Credit" on any unpaid entry.'
+                        : 'Save a cutting entry on the left or in the Cutting Entry Form to track Credit/Paid status here.'}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex-1 overflow-y-auto space-y-2.5 pr-1.5 scrollbar-thin">
+                    {visibleSavedEntries.map((tx, rowIdx) => {
+                      const isCredit = Boolean(tx.isCredit);
+                      return (
+                        <div
+                          key={tx.id}
+                          ref={(el) => { savedRowRefs.current[rowIdx] = el; }}
+                          tabIndex={0}
+                          onFocus={(e) => {
+                            e.currentTarget.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'ArrowDown') {
+                              e.preventDefault();
+                              const nextIdx = Math.min(rowIdx + 1, visibleSavedEntries.length - 1);
+                              savedRowRefs.current[nextIdx]?.focus();
+                            } else if (e.key === 'ArrowUp') {
+                              e.preventDefault();
+                              const prevIdx = Math.max(rowIdx - 1, 0);
+                              savedRowRefs.current[prevIdx]?.focus();
+                            } else if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              onToggleCredit?.(tx.id);
+                            }
+                          }}
+                          className={`p-3.5 rounded-2xl border transition-all space-y-2.5 shadow-sm outline-none focus:ring-2 focus:ring-indigo-400 focus:border-indigo-400 ${
+                            isCredit
+                              ? 'bg-rose-950/35 border-rose-500/60 ring-1 ring-rose-500/20'
+                              : 'bg-slate-900/90 border-slate-800 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-xs font-black text-white truncate">
+                                  {tx.customerName}
+                                </span>
+                                {isCredit ? (
+                                  <span className="px-2 py-0.5 rounded-md bg-rose-600 text-white text-[9px] font-black uppercase tracking-wider shadow-sm">
+                                    CREDIT
+                                  </span>
+                                ) : (
+                                  <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[9px] font-black uppercase tracking-wider">
+                                    PAID
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10px] text-slate-400 font-mono flex items-center gap-2 flex-wrap">
+                                <span className="flex items-center gap-1 text-slate-300 font-bold">
+                                  <Calendar size={10} className="text-indigo-400" />
+                                  {formatEntryDate(tx)}
+                                </span>
+                                <span>•</span>
+                                <span>{(tx.weight || 0).toFixed(2)} kg @ ₹{tx.rate || 0}/kg</span>
+                                {tx.specification && (
+                                  <>
+                                    <span>•</span>
+                                    <span className="text-indigo-300">{tx.specification}</span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="text-right shrink-0 font-mono">
+                              <div className={`text-sm font-black ${isCredit ? 'text-rose-400' : 'text-emerald-400'}`}>
+                                ₹{Math.abs(tx.amount || 0).toLocaleString('en-IN')}
+                              </div>
+                              <div className="text-[9px] text-slate-500 uppercase font-bold">
+                                {tx.fabricType || 'Cutting'}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between pt-2 border-t border-slate-800/70 gap-2">
+                            <span className="text-[10px] text-slate-500 truncate">
+                              {tx.note || (isCredit ? 'Amount not yet paid' : 'Marked as paid')}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => onToggleCredit?.(tx.id)}
+                              className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all flex items-center gap-1.5 cursor-pointer shrink-0 active:scale-95 ${
+                                isCredit
+                                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
+                                  : 'bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40'
+                              }`}
+                            >
+                              {isCredit ? (
+                                <>
+                                  <CheckCircle2 size={12} />
+                                  <span>Clear to Paid</span>
+                                </>
+                              ) : (
+                                <>
+                                  <CreditCard size={12} />
+                                  <span>Mark as Credit</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             ) : (
-              <div className="flex-1 overflow-y-auto space-y-2 pr-1.5 scrollbar-thin">
-                {batchItems.map((item, index) => (
-                  <div
-                    key={item.id}
-                    className="p-3 bg-slate-900/90 border border-slate-800 rounded-2xl flex items-center justify-between gap-3 text-xs font-mono shadow-sm"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <span className="text-[10px] font-black bg-indigo-500/10 text-indigo-400 px-2 py-1 rounded-lg">
-                        #{index + 1}
-                      </span>
-                      <div>
-                        <span className="font-black text-white text-sm">{item.weight.toFixed(2)} kg</span>
-                        <span className="text-[10px] text-slate-400 block mt-0.5">
-                          Width: <span className="font-bold text-slate-200">{item.measurement || '24 inch'}</span>
-                        </span>
-                      </div>
-                    </div>
+              /* CURRENT DRAFT BATCH ROLLS WITH ONE-TAP MARK AS CREDIT TOGGLE */
+              <div className="flex-1 flex flex-col overflow-hidden gap-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-black uppercase tracking-widest text-slate-300 flex items-center gap-2">
+                    <span>Rolls Added to Batch</span>
+                    <span className="text-[10px] bg-indigo-500/20 text-indigo-300 px-2.5 py-0.5 rounded-full font-bold">
+                      {visibleBatchItems.length} Rolls
+                    </span>
+                  </h3>
+                  
+                  {batchItems.length > 0 && (
+                    <button
+                      onClick={handleClearBatch}
+                      className="text-[9px] font-black text-slate-500 hover:text-red-400 uppercase tracking-wider cursor-pointer"
+                    >
+                      Clear All
+                    </button>
+                  )}
+                </div>
 
-                    <div className="flex items-center gap-3">
-                      <div className="text-right">
-                        <div className="font-black text-emerald-400">
-                          ₹{(item.weight * (item.rate ?? activeDefaultRate)).toLocaleString()}
-                        </div>
-                        <div className="text-[9px] text-slate-500">
-                          @ ₹{item.rate ?? activeDefaultRate}/kg
-                        </div>
-                      </div>
-
-                      <button
-                        onClick={() => handleDeleteRoll(item.id)}
-                        className="p-1.5 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors cursor-pointer"
-                        title="Remove Roll"
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
+                {visibleBatchItems.length === 0 ? (
+                  <div className="flex-1 border border-dashed border-slate-800 rounded-3xl flex flex-col items-center justify-center p-6 text-slate-500">
+                    <Layers size={38} className="text-slate-700 stroke-[1.5] mb-2 animate-pulse" />
+                    <span className="text-xs font-black text-slate-400">
+                      {creditFilter === 'credit' ? 'No Credit rolls in current batch' : 'Batch is currently empty'}
+                    </span>
+                    <span className="text-[10px] text-slate-500 text-center mt-1 max-w-[220px]">
+                      Follow <strong>Step 1 (Date)</strong> ➔ <strong>Step 2 (Weight)</strong> ➔ <strong>Step 3 (Width)</strong> ➔ <strong>Step 4 (Rate)</strong> to add rolls.
+                    </span>
                   </div>
-                ))}
+                ) : (
+                  <div className="flex-1 overflow-y-auto space-y-2 pr-1.5 scrollbar-thin">
+                    {visibleBatchItems.map((item, index) => {
+                      const isCredit = Boolean(item.isCredit);
+                      return (
+                        <div
+                          key={item.id}
+                          ref={(el) => { batchRowRefs.current[index] = el; }}
+                          tabIndex={0}
+                          onFocus={(e) => {
+                            e.currentTarget.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'ArrowDown') {
+                              e.preventDefault();
+                              const nextIdx = Math.min(index + 1, visibleBatchItems.length - 1);
+                              batchRowRefs.current[nextIdx]?.focus();
+                            } else if (e.key === 'ArrowUp') {
+                              e.preventDefault();
+                              const prevIdx = Math.max(index - 1, 0);
+                              batchRowRefs.current[prevIdx]?.focus();
+                            } else if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              handleToggleDraftRollCredit(item.id);
+                            }
+                          }}
+                          className={`p-3 rounded-2xl border transition-all space-y-2 text-xs font-mono shadow-sm outline-none focus:ring-2 focus:ring-indigo-400 focus:border-indigo-400 ${
+                            isCredit
+                              ? 'bg-rose-950/35 border-rose-500/60 ring-1 ring-rose-500/20'
+                              : 'bg-slate-900/90 border-slate-800'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="flex items-center gap-2.5">
+                              <span className="text-[10px] font-black bg-indigo-500/10 text-indigo-400 px-2 py-1 rounded-lg">
+                                #{index + 1}
+                              </span>
+                              <div>
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-black text-white text-sm">{item.weight.toFixed(2)} kg</span>
+                                  {isCredit ? (
+                                    <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-sans font-black uppercase tracking-wider">
+                                      CREDIT
+                                    </span>
+                                  ) : (
+                                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[9px] font-sans font-black uppercase tracking-wider">
+                                      PAID
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="text-[10px] text-slate-400 block mt-0.5">
+                                  Width: <span className="font-bold text-slate-200">{item.measurement || '24 inch'}</span>
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2.5">
+                              <div className="text-right">
+                                <div className={`font-black ${isCredit ? 'text-rose-400' : 'text-emerald-400'}`}>
+                                  ₹{(item.weight * (item.rate ?? activeDefaultRate)).toLocaleString()}
+                                </div>
+                                <div className="text-[9px] text-slate-500">
+                                  @ ₹{item.rate ?? activeDefaultRate}/kg
+                                </div>
+                              </div>
+
+                              <button
+                                onClick={() => handleDeleteRoll(item.id)}
+                                className="p-1.5 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors cursor-pointer"
+                                title="Remove Roll"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="flex justify-end pt-1.5 border-t border-slate-800/70">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleDraftRollCredit(item.id)}
+                              className={`px-3 py-1 rounded-xl font-sans text-[10px] font-black uppercase tracking-wider transition-all flex items-center gap-1.5 cursor-pointer active:scale-95 ${
+                                isCredit
+                                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                                  : 'bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40'
+                              }`}
+                            >
+                              {isCredit ? (
+                                <>
+                                  <CheckCircle2 size={11} />
+                                  <span>Clear to Paid</span>
+                                </>
+                              ) : (
+                                <>
+                                  <CreditCard size={11} />
+                                  <span>Mark as Credit</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -2009,7 +2646,7 @@ export default function AdvancedBatchEntryPage({
           currentFabricType={fabricType}
           standardRates={rates}
           onSelectRate={(rateVal, fabType) => {
-            setCommonRate(rateVal.toString());
+            applyActiveRate(rateVal.toString());
             setRollRate(rateVal.toString());
             if (fabType && Object.keys(rates).includes(fabType)) {
               setFabricType(fabType);

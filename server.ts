@@ -33,26 +33,40 @@ async function startServer() {
       console.warn("WARNING: DATABASE_URL contains placeholder '[YOUR-PASSWORD]'.");
     } else {
       try {
-        pool = new Pool({
+        const candidatePool = new Pool({
           connectionString: DATABASE_URL,
           ssl: DATABASE_URL.includes("localhost") || DATABASE_URL.includes("127.0.0.1") 
             ? false 
-            : { rejectUnauthorized: false }
+            : { rejectUnauthorized: false },
+          max: 10,
+          idleTimeoutMillis: 30000,
+          connectionTimeoutMillis: 10000,
+          keepAlive: true,
         });
+
+        // CRITICAL: Attach error listener so idle PostgreSQL connection drops never crash Node.js
+        candidatePool.on("error", (err) => {
+          console.error("PostgreSQL pool idle client error (handled):", err.message);
+        });
+
         console.log("PostgreSQL Database URL detected. Initializing connection...");
         
         // Test the database connection and initialize tables
-        const client = await pool.connect();
-        console.log("Successfully connected to PostgreSQL cloud database!");
-        await client.query(`
-          CREATE TABLE IF NOT EXISTS ledgers (
-            room VARCHAR(100) PRIMARY KEY,
-            data JSONB NOT NULL,
-            updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-          );
-        `);
-        client.release();
-        console.log("Database tables verified/created successfully.");
+        const client = await candidatePool.connect();
+        try {
+          console.log("Successfully connected to PostgreSQL cloud database!");
+          await client.query(`
+            CREATE TABLE IF NOT EXISTS ledgers (
+              room VARCHAR(100) PRIMARY KEY,
+              data JSONB NOT NULL,
+              updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+            );
+          `);
+          console.log("Database tables verified/created successfully.");
+          pool = candidatePool;
+        } finally {
+          client.release();
+        }
       } catch (err) {
         console.error("Failed to initialize PostgreSQL. Falling back to local file system.", err);
         dbError = err instanceof Error ? err.message : String(err);
@@ -118,7 +132,8 @@ async function startServer() {
 
   // --- API ROUTE: PUSH & MERGE ROOM LEDGER DATA ---
   app.post("/api/sync/push", async (req, res) => {
-    const { room, data } = req.body;
+    try {
+    const { room, data } = req.body || {};
     if (!room) {
       return res.status(400).json({ error: "Room name/code is required." });
     }
@@ -345,6 +360,10 @@ async function startServer() {
     }
 
     return res.json(mergedData);
+    } catch (err: any) {
+      console.error("Sync push unexpected error:", err);
+      return res.status(500).json({ error: err instanceof Error ? err.message : "Failed to sync data." });
+    }
   });
 
   // --- API ROUTE: EXTRACT DATA FROM HANDWRITTEN LEDGER SHEET ---
@@ -550,10 +569,151 @@ Extract:
     }
   });
 
+  // --- API ROUTE: FULL-SCREEN ASSISTANT MODE VOICE TURN ---
+  app.post("/api/assistant-turn", async (req, res) => {
+    try {
+      const {
+        utterance,
+        language = "en-IN",
+        currentDraft = {},
+        askedField = null,
+        customers = [],
+        rates = {},
+        defaultFabric = "Fine Fabric"
+      } = req.body || {};
+
+      if (!utterance || typeof utterance !== "string" || !utterance.trim()) {
+        return res.status(400).json({ error: "Utterance text is required" });
+      }
+
+      const apiKey = process.env.GEMINI_API_KEY;
+      if (!apiKey) {
+        return res.json({ fallback: true, reason: "no_api_key" });
+      }
+
+      const { GoogleGenAI, Type, ThinkingLevel } = await import("@google/genai");
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { "User-Agent": "aistudio-build" } }
+      });
+
+      const compactCustomers = Array.isArray(customers)
+        ? customers.slice(0, 120).map((c: any) => ({
+            id: String(c.id || ""),
+            name: String(c.name || ""),
+            aliases: Array.isArray(c.aliases) ? c.aliases.slice(0, 8) : []
+          }))
+        : [];
+
+      const systemInstruction = `You are the voice entry parser for Kathir Rib Cutting Ledger (Tiruppur textile rib-cutting shop).
+Parse ONE spoken or typed utterance in English, Tamil, or Tanglish and return strict JSON.
+
+RULES:
+1. CONVERT ALL NUMBER WORDS TO DIGITS (Tamil & English):
+   - Examples: "பத்து கிலோ" -> weight 10; "மூன்று புள்ளி இரண்டு" / "மூணு புள்ளி ரெண்டு" -> 3.2; "three point two" -> 3.2; "இருபது" -> 20; "பதினெட்டு" -> 18; "அஞ்சு" / "ஐந்து" -> 5; "பன்னெண்டு" / "பன்னிரண்டு" -> 12; "அரை" -> 0.5; "பத்தரை" -> 10.5.
+2. SPEAKING ORDER (no labels needed):
+   Expected order: customer -> weight -> measurement -> rate (optional).
+   - A number with a unit/label word decides its own field:
+     * weight: kg, kgs, kilo, kilos, கிலோ, weight, எடை
+     * measurement: inch, inches, cm, size, width, இன்ச், அளவு, சைஸ்
+     * rate: rate, ரேட், ரூபாய், rs, rupees, price, விலை, ₹
+   - Numbers WITHOUT a unit are assigned in order to the remaining unfilled fields:
+     1st = weight, 2nd = measurement, 3rd = rate.
+     Example: "10 கிலோ 3.2 18" -> weight=10, measurement="3.2", rate=18.
+     Example: "Murugan 10 kilo 3.2" -> customer=Murugan, weight=10, measurement="3.2" (rate omitted so default is used).
+   - If askedField is set (e.g. "measurement") and the user says ONLY a single unitless number (e.g. "3.2"), assign that number to askedField.
+3. CUSTOMER MATCHING & ALIASES:
+   - Match spoken customer names (including Tamil script, Tanglish, phonetic variants, partial first names, or listed aliases) to the best customer in the provided list.
+   - Return matchedCustomerId and spokenCustomerText (the raw name phrase spoken, so the app can learn aliases).
+4. CORRECTIONS:
+   - Phrases like "change weight to 12", "weight 12", "rate 20", "size 2.8", "எடை 12" -> intent="correction", populate ONLY the field(s) being corrected. Never wipe other fields.
+5. CONFIRM SAVE & CANCEL:
+   - intent="confirm_save" ONLY when the user clearly says save / ok / okay / yes / confirm / சரி / ஆமா / ஆமாம் / சேவ் (and is not supplying new entry numbers).
+   - intent="cancel" ONLY when the user clearly says cancel / discard / clear / reset / வேண்டாம் / கேன்சல்.
+6. PAID / CREDIT & DATE & FABRIC:
+   - Only set isCredit if user explicitly says credit/கடன்/unpaid (true) or paid/cash/பணம் (false).
+   - Only set date (YYYY-MM-DD) if user explicitly speaks a date like yesterday/நேற்று/today/27 Nov/27/11. Never treat weight/measurement numbers as a date.
+   - Only set fabricType if user explicitly mentions Fine or Polyester.
+7. SMALL TALK / CHATTER:
+   - If the utterance is small talk, greetings, background talk, or unrelated speech (e.g. "hello how are you", "good morning", "what time is it") containing NO customer name, NO entry numbers, NO save/cancel/credit/date intent:
+     return intent="chatter", isChatter=true, and omit all field values.`;
+
+      const userPrompt = JSON.stringify({
+        utterance: utterance.trim(),
+        language,
+        askedField,
+        todayDate: new Date().toISOString().slice(0, 10),
+        defaultFabric,
+        rates,
+        currentDraft,
+        customers: compactCustomers
+      });
+
+      const response = await ai.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: userPrompt,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              intent: {
+                type: Type.STRING,
+                enum: ["entry_update", "confirm_save", "cancel", "correction", "chatter"]
+              },
+              isChatter: { type: Type.BOOLEAN },
+              matchedCustomerId: { type: Type.STRING },
+              spokenCustomerText: { type: Type.STRING },
+              weight: { type: Type.NUMBER },
+              measurement: { type: Type.STRING },
+              rate: { type: Type.NUMBER },
+              date: { type: Type.STRING },
+              isCredit: { type: Type.BOOLEAN },
+              fabricType: { type: Type.STRING }
+            },
+            required: ["intent", "isChatter"]
+          }
+        }
+      });
+
+      const jsonText = response.text;
+      if (!jsonText) {
+        return res.json({ fallback: true, reason: "empty_response" });
+      }
+
+      const parsed = JSON.parse(jsonText);
+      return res.json({ fallback: false, result: parsed });
+    } catch (err: any) {
+      console.error("Assistant turn Gemini error (falling back locally):", err?.message || err);
+      return res.json({ fallback: true, reason: "model_error" });
+    }
+  });
+
+  // Ensure any unknown /api/* route returns JSON 404 instead of SPA HTML
+  app.all("/api/*", (_req, res) => {
+    return res.status(404).json({ error: "API route not found" });
+  });
+
+  // Ensure any Express/body-parser error on /api/* returns JSON instead of HTML
+  app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (req.path.startsWith("/api/")) {
+      console.error("API middleware error:", err?.message || err);
+      return res.status(err?.status || 500).json({
+        error: err?.message || "Internal server error"
+      });
+    }
+    return next(err);
+  });
+
   // Serve static assets / connect Vite dev server
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === "true" ? false : undefined,
+      },
       appType: "spa",
     });
     app.use(vite.middlewares);
@@ -565,9 +725,24 @@ Extract:
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  const httpServer = app.listen(PORT, "0.0.0.0", () => {
     console.log(`Kathir Ledger Sync Server running on port ${PORT}`);
+  });
+
+  httpServer.on("error", (err) => {
+    console.error("HTTP Server error:", err);
   });
 }
 
-startServer();
+process.on("unhandledRejection", (reason) => {
+  console.error("Unhandled Promise Rejection (handled):", reason);
+});
+
+process.on("uncaughtException", (err) => {
+  console.error("Uncaught Exception (handled):", err);
+});
+
+startServer().catch((err) => {
+  console.error("Failed to start Kathir Ledger Sync Server:", err);
+  process.exit(1);
+});

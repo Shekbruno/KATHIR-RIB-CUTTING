@@ -7,6 +7,7 @@ interface CustomDatePickerProps {
   showTime?: boolean;
   placeholder?: string;
   className?: string;
+  maxDate?: string; // Optional "YYYY-MM-DD" upper bound (e.g. today)
 }
 
 export default function CustomDatePicker({
@@ -14,7 +15,8 @@ export default function CustomDatePicker({
   onChange,
   showTime = false,
   placeholder = "Select Date",
-  className = ""
+  className = "",
+  maxDate
 }: CustomDatePickerProps) {
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -183,6 +185,15 @@ export default function CustomDatePicker({
     return today.getDate() === day && today.getMonth() === currentMonth && today.getFullYear() === currentYear;
   };
 
+  // Helper to check if a grid day exceeds maxDate
+  const isDisabledDay = (day: number | null) => {
+    if (day === null || !maxDate) return false;
+    const maxD = parseDate(maxDate);
+    maxD.setHours(23, 59, 59, 999);
+    const cellDate = new Date(currentYear, currentMonth, day);
+    return cellDate.getTime() > maxD.getTime();
+  };
+
   return (
     <div ref={containerRef} className={`relative inline-block ${className}`}>
       {/* Trigger Button */}
@@ -240,23 +251,27 @@ export default function CustomDatePicker({
 
               const selected = isSelected(day);
               const today = isToday(day);
+              const disabled = isDisabledDay(day);
 
               return (
                 <button
                   key={`day-${day}`}
                   type="button"
-                  onClick={() => selectDay(day)}
-                  className={`aspect-square w-full rounded-lg flex items-center justify-center transition-all cursor-pointer relative
-                    ${selected 
-                      ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-md shadow-indigo-600/10' 
-                      : today 
-                        ? 'bg-indigo-50 dark:bg-indigo-950/30 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800/30' 
-                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-900'
+                  disabled={disabled}
+                  onClick={() => !disabled && selectDay(day)}
+                  className={`aspect-square w-full rounded-lg flex items-center justify-center transition-all relative
+                    ${disabled
+                      ? 'text-slate-300 dark:text-slate-700 cursor-not-allowed opacity-45'
+                      : selected 
+                        ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-md shadow-indigo-600/10 cursor-pointer' 
+                        : today 
+                          ? 'bg-indigo-50 dark:bg-indigo-950/30 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800/30 cursor-pointer' 
+                          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-900 cursor-pointer'
                     }
                   `}
                 >
                   {day}
-                  {today && !selected && (
+                  {today && !selected && !disabled && (
                     <span className="absolute bottom-1 w-1 h-1 bg-indigo-500 rounded-full" />
                   )}
                 </button>
