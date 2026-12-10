@@ -9,19 +9,23 @@ import {
   RotateCcw,
   Send
 } from 'lucide-react';
-import { Customer } from '../types';
+import { Customer, Transaction } from '../types';
 import { formatDateShortLabel, getTodayLocalDateStr } from '../lib/dateParser';
+import { PAID_CHIP_CLASS, PAID_SURFACE_CLASS } from '../lib/paidStatus';
 import {
   AssistantDraft,
   AssistantField,
   AssistantTurnResult,
   buildShortReply,
   getNextFieldToFill,
+  getVoiceDefaultRate,
+  hasExplicitRateWord,
   learnCustomerAlias,
   loadCustomerAliases,
   matchCustomerInText,
   parseAssistantTurnLocal,
-  resolveAssistantRate
+  resolveAssistantRate,
+  setVoiceDefaultRate
 } from '../lib/assistantEngine';
 
 interface VoiceEntryModalProps {
@@ -29,6 +33,7 @@ interface VoiceEntryModalProps {
   onClose: () => void;
   selectedCustomer: Customer | null;
   customers: Customer[];
+  transactions: Transaction[];
   rates: { [key: string]: number };
   activeRate: number;
   formFabric: string;
@@ -72,6 +77,7 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
   onClose,
   selectedCustomer,
   customers,
+  transactions,
   rates,
   activeRate,
   formFabric,
@@ -83,12 +89,13 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
   const [isMuted, setIsMuted] = useState(false);
   const [voicePhase, setVoicePhase] = useState<VoicePhase>('idle');
   const [allowInterrupt, setAllowInterrupt] = useState<boolean>(() => loadInterruptSetting());
+  const [defaultVoiceRate, setDefaultVoiceRateState] = useState<number>(() => getVoiceDefaultRate());
 
   // Overlays (triggered only by small top icons — keeps main screen uncluttered)
   const [showHistory, setShowHistory] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
 
-  // Entry draft state
+  // Entry draft state — ALWAYS starts as Credit (isCredit: true)
   const [draft, setDraft] = useState<AssistantDraft>(() => ({
     customerId: '',
     customerName: '',
@@ -97,7 +104,7 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
     spokenRateOverride: null,
     fabricType: formFabric || 'Fine Fabric',
     date: formDate || getTodayLocalDateStr(),
-    isCredit: false
+    isCredit: true
   }));
 
   // Conversation state
@@ -112,7 +119,7 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
   // Customer alias dictionary (learned & persisted)
   const [aliases, setAliases] = useState<Record<string, string[]>>(() => loadCustomerAliases());
 
-  // Refs for fresh state inside speech recognition & TTS callbacks
+  // Refs kept synchronously up-to-date on every render so saves & usual-rate reads are NEVER stale
   const recognitionRef = useRef<any>(null);
   const wakeLockRef = useRef<any>(null);
   const speakFallbackTimerRef = useRef<number | null>(null);
@@ -126,6 +133,7 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
   const draftRef = useRef(draft);
   const askedFieldRef = useRef(askedField);
   const customersRef = useRef(customers);
+  const transactionsRef = useRef(transactions);
   const aliasesRef = useRef(aliases);
   const ratesRef = useRef(rates);
   const activeRateRef = useRef(activeRate);
@@ -134,37 +142,31 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
   const onSaveVoiceEntryRef = useRef(onSaveVoiceEntry);
   const isProcessingTurnRef = useRef(false);
 
-  useEffect(() => { isOpenRef.current = isOpen; }, [isOpen]);
-  useEffect(() => { isMutedRef.current = isMuted; }, [isMuted]);
-  useEffect(() => { allowInterruptRef.current = allowInterrupt; }, [allowInterrupt]);
-  useEffect(() => { languageRef.current = language; }, [language]);
-  useEffect(() => { draftRef.current = draft; }, [draft]);
-  useEffect(() => { askedFieldRef.current = askedField; }, [askedField]);
-  useEffect(() => { customersRef.current = customers; }, [customers]);
-  useEffect(() => { aliasesRef.current = aliases; }, [aliases]);
-  useEffect(() => { ratesRef.current = rates; }, [rates]);
-  useEffect(() => { activeRateRef.current = activeRate; }, [activeRate]);
-  useEffect(() => { formFabricRef.current = formFabric; }, [formFabric]);
-  useEffect(() => { formDateRef.current = formDate; }, [formDate]);
-  useEffect(() => { onSaveVoiceEntryRef.current = onSaveVoiceEntry; }, [onSaveVoiceEntry]);
+  // Sync live props immediately during render so callbacks never see stale lists
+  isOpenRef.current = isOpen;
+  isMutedRef.current = isMuted;
+  allowInterruptRef.current = allowInterrupt;
+  languageRef.current = language;
+  draftRef.current = draft;
+  askedFieldRef.current = askedField;
+  customersRef.current = customers;
+  transactionsRef.current = transactions;
+  aliasesRef.current = aliases;
+  ratesRef.current = rates;
+  activeRateRef.current = activeRate;
+  formFabricRef.current = formFabric;
+  formDateRef.current = formDate;
+  onSaveVoiceEntryRef.current = onSaveVoiceEntry;
 
-  // Derived customer, resolved rate, total, and next field
+  // Derived customer, live usual rate (recalculated from live transactions), total, and next field
   const matchedCustomer = useMemo(
     () => customers.find(c => c.id === draft.customerId) || null,
     [customers, draft.customerId]
   );
 
   const resolvedRate = useMemo(
-    () =>
-      resolveAssistantRate(
-        matchedCustomer,
-        draft.fabricType,
-        draft.measurement,
-        draft.spokenRateOverride,
-        rates,
-        activeRate
-      ),
-    [matchedCustomer, draft.fabricType, draft.measurement, draft.spokenRateOverride, rates, activeRate]
+    () => resolveAssistantRate(matchedCustomer, transactions, draft.spokenRateOverride),
+    [matchedCustomer, transactions, draft.spokenRateOverride, defaultVoiceRate]
   );
 
   const totalAmount = useMemo(() => {
@@ -422,7 +424,7 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
       spokenRateOverride: null,
       fabricType: formFabricRef.current || 'Fine Fabric',
       date: formDateRef.current || getTodayLocalDateStr(),
-      isCredit: false
+      isCredit: true
     };
     draftRef.current = fresh;
     setDraft(fresh);
@@ -436,11 +438,8 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
     if (!cust || current.weight === null || current.weight <= 0 || !current.measurement.trim()) {
       const resolved = resolveAssistantRate(
         cust,
-        current.fabricType,
-        current.measurement,
-        current.spokenRateOverride,
-        ratesRef.current,
-        activeRateRef.current
+        transactionsRef.current,
+        current.spokenRateOverride
       );
       const { nextField: nf, replyText } = buildShortReply(current, resolved, languageRef.current);
       askedFieldRef.current = nf;
@@ -451,11 +450,8 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
 
     const resolved = resolveAssistantRate(
       cust,
-      current.fabricType,
-      current.measurement,
-      current.spokenRateOverride,
-      ratesRef.current,
-      activeRateRef.current
+      transactionsRef.current,
+      current.spokenRateOverride
     );
 
     onSaveVoiceEntryRef.current({
@@ -536,11 +532,8 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
         const currentCust = allCustomers.find(c => c.id === currentDraft.customerId) || null;
         const currentResolvedRate = resolveAssistantRate(
           currentCust,
-          currentDraft.fabricType,
-          currentDraft.measurement,
-          currentDraft.spokenRateOverride,
-          ratesRef.current,
-          activeRateRef.current
+          transactionsRef.current,
+          currentDraft.spokenRateOverride
         );
 
         // Local parse is always computed for instant reliability & guardrail validation
@@ -599,7 +592,7 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
               if (ct.includes('application/json')) {
                 const payload = await res.json();
                 if (!payload.fallback && payload.result) {
-                  const aiRes = payload.result as AssistantTurnResult;
+                  const aiRes = { ...(payload.result as AssistantTurnResult) };
                   // Validate customer ID from Gemini against actual customers list
                   if (aiRes.matchedCustomerId && !allCustomers.some(c => c.id === aiRes.matchedCustomerId)) {
                     const localCustRetry = matchCustomerInText(
@@ -608,6 +601,17 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
                       currentAliases
                     );
                     aiRes.matchedCustomerId = localCustRetry?.customer.id;
+                  }
+                  // Strict guardrail: bare numbers MUST NEVER change rate; require an explicit rate word
+                  if (aiRes.rate !== undefined && !hasExplicitRateWord(cleaned)) {
+                    delete aiRes.rate;
+                  }
+                  // Strict guardrail: payment mode stays Credit unless user explicitly spoke paid/cash/பணம்/காசு
+                  if (
+                    aiRes.isCredit === false &&
+                    !/(?:\b(?:paid|cash|settled)\b|(?:^|\s)(?:பணம்|காசு|கட்டிவிட்டார்)(?=$|[\s.,!?;:]))/i.test(cleaned)
+                  ) {
+                    delete aiRes.isCredit;
                   }
                   finalParsed = aiRes;
                 }
@@ -668,7 +672,7 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
             nextDraft.customerId = foundCust.id;
             nextDraft.customerName = foundCust.name;
 
-            // If switching to a new customer without specifying a rate, reset previous custom override
+            // If switching to a new customer without specifying a rate, clear override so new customer's usual rate applies
             if (switchingCustomer && finalParsed.rate === undefined) {
               nextDraft.spokenRateOverride = null;
             }
@@ -719,11 +723,8 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
         const nextCust = allCustomers.find(c => c.id === nextDraft.customerId) || null;
         const nextResolvedRate = resolveAssistantRate(
           nextCust,
-          nextDraft.fabricType,
-          nextDraft.measurement,
-          nextDraft.spokenRateOverride,
-          ratesRef.current,
-          activeRateRef.current
+          transactionsRef.current,
+          nextDraft.spokenRateOverride
         );
 
         const { nextField: computedNextField, replyText } = buildShortReply(
@@ -775,48 +776,33 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
       setTypedInput('');
       setSavedCount(0);
 
-      const initialCustomerId = selectedCustomer?.id || '';
-      const initialCustomerName = selectedCustomer?.name || '';
+      // Never preselect a customer from whichever screen the user was on — always ask fresh
       const initialDraft: AssistantDraft = {
-        customerId: initialCustomerId,
-        customerName: initialCustomerName,
+        customerId: '',
+        customerName: '',
         weight: null,
         measurement: '',
         spokenRateOverride: null,
         fabricType: formFabric || 'Fine Fabric',
         date: formDate || getTodayLocalDateStr(),
-        isCredit: false
+        isCredit: true
       };
 
       draftRef.current = initialDraft;
       setDraft(initialDraft);
 
-      const initialField: AssistantField = initialCustomerId ? 'weight' : 'customer';
+      const initialField: AssistantField = 'customer';
       askedFieldRef.current = initialField;
       setAskedField(initialField);
 
-      // On open: speak "Which customer?" unless a customer was already named
-      if (!initialCustomerId) {
-        const prompt = languageRef.current === 'ta-IN' ? 'எந்த கஸ்டமர்?' : 'Which customer?';
-        setAssistantLine(prompt);
-        const timer = window.setTimeout(() => {
-          if (isOpenRef.current) {
-            speakReply(prompt);
-          }
-        }, 160);
-        return () => window.clearTimeout(timer);
-      } else {
-        setAssistantLine(
-          languageRef.current === 'ta-IN' ? 'எடை எவ்வளவு?' : 'Weight?'
-        );
-        const timer = window.setTimeout(() => {
-          if (isOpenRef.current && !isMutedRef.current) {
-            setVoicePhase('listening');
-            startRecognition();
-          }
-        }, 160);
-        return () => window.clearTimeout(timer);
-      }
+      const prompt = languageRef.current === 'ta-IN' ? 'எந்த கஸ்டமர்?' : 'Which customer?';
+      setAssistantLine(prompt);
+      const timer = window.setTimeout(() => {
+        if (isOpenRef.current) {
+          speakReply(prompt);
+        }
+      }, 160);
+      return () => window.clearTimeout(timer);
     } else {
       stopRecognition();
       cancelSpeech();
@@ -1166,29 +1152,24 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
 
       {/* ===================== BOTTOM 2/3: LEDGER ENTRY CARD + TYPED INPUT + CONTROLS ===================== */}
       <div className="flex-1 min-h-0 w-full max-w-2xl mx-auto px-4 pt-2.5 pb-3 flex flex-col justify-between gap-2.5 overflow-hidden">
-        {/* Cutting Entry Display Card (styled identically to ledger cutting cards) */}
+        {/* Cutting Entry Display Card (credit looks plain; ONLY paid gets soft green tint + green left border + PAID chip) */}
         <div
           className={`flex-1 min-h-0 rounded-3xl border-2 px-4 py-3 sm:px-6 sm:py-4 flex flex-col justify-between shadow-sm transition-colors ${
-            draft.isCredit
-              ? 'border-rose-500/75 bg-rose-50/70 dark:bg-rose-950/30'
-              : 'border-emerald-700/35 dark:border-emerald-800/70 bg-white dark:bg-slate-900'
+            !draft.isCredit
+              ? `border-emerald-600/60 ${PAID_SURFACE_CLASS}`
+              : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
           }`}
         >
-          {/* Card Row 1: Date & Credit / Fabric indicator */}
+          {/* Card Row 1: Date & Paid Chip (only shown when Paid; credit shows nothing special) */}
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-200 font-mono tabular-nums">
               {formattedDate}
             </span>
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] font-semibold text-slate-400 dark:text-slate-500">
-                {draft.fabricType}
+            {!draft.isCredit && (
+              <span className={PAID_CHIP_CLASS}>
+                PAID
               </span>
-              {draft.isCredit && (
-                <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black uppercase tracking-wider">
-                  CREDIT
-                </span>
-              )}
-            </div>
+            )}
           </div>
 
           <div className="border-t border-dashed border-emerald-800/20 dark:border-emerald-500/20" />
@@ -1250,8 +1231,17 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
                   : 'bg-slate-50/70 dark:bg-slate-800/40'
               }`}
             >
-              <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400 dark:text-slate-500">
-                Rate {resolvedRate.isDefault ? '· Default' : '· Custom'}
+              <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400 dark:text-slate-500 flex items-center justify-center gap-1.5">
+                <span>Rate</span>
+                <span
+                  className={`px-1.5 py-0.2 rounded text-[9px] font-extrabold lowercase tracking-normal ${
+                    resolvedRate.isDefault
+                      ? 'bg-emerald-100 dark:bg-emerald-900/60 text-[#0B5F30] dark:text-emerald-300'
+                      : 'bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300'
+                  }`}
+                >
+                  {resolvedRate.isDefault ? 'usual' : 'custom'}
+                </span>
               </div>
               <div className="text-xl sm:text-2xl font-black font-mono tabular-nums mt-0.5 text-[#0B5F30] dark:text-emerald-400">
                 ₹{resolvedRate.rate}
@@ -1280,8 +1270,15 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
                 </div>
               )}
             </div>
-            <div className="text-2xl sm:text-3xl font-black font-mono tabular-nums text-slate-900 dark:text-white">
-              ₹{totalAmount.toLocaleString('en-IN')}
+            <div className="flex items-center gap-2 shrink-0">
+              {!draft.isCredit && (
+                <span className={PAID_CHIP_CLASS}>
+                  PAID
+                </span>
+              )}
+              <div className="text-2xl sm:text-3xl font-black font-mono tabular-nums text-slate-900 dark:text-white">
+                ₹{totalAmount.toLocaleString('en-IN')}
+              </div>
             </div>
           </div>
         </div>
@@ -1363,9 +1360,9 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
               type="button"
               onClick={handleToggleCredit}
               className={`min-h-[44px] rounded-2xl border text-xs font-black flex items-center justify-center active:scale-95 transition-all cursor-pointer ${
-                draft.isCredit
-                  ? 'border-rose-600 bg-rose-600 text-white'
-                  : 'border-emerald-700/35 bg-emerald-50/70 dark:bg-emerald-950/40 text-[#0B5F30] dark:text-emerald-300'
+                !draft.isCredit
+                  ? 'border-emerald-600 bg-emerald-600 text-white shadow-sm'
+                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
               }`}
               aria-label="Toggle Paid or Credit"
             >
@@ -1433,6 +1430,34 @@ export const VoiceEntryModal: React.FC<VoiceEntryModalProps> = ({
                 />
               </div>
             </button>
+
+            <div className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
+              <div>
+                <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                  Fallback default rate
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Used when a client has no past entries or custom rate.
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <span className="text-xs font-bold text-slate-400">₹</span>
+                <input
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={defaultVoiceRate}
+                  onChange={(e) => {
+                    const num = parseFloat(e.target.value);
+                    if (!isNaN(num) && num > 0) {
+                      setDefaultVoiceRateState(setVoiceDefaultRate(num));
+                    }
+                  }}
+                  className="w-16 h-9 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono font-bold text-right text-slate-900 dark:text-white"
+                  aria-label="Fallback default voice rate"
+                />
+              </div>
+            </div>
 
             <div className="text-[11px] text-slate-400 dark:text-slate-500 flex items-center justify-between px-1">
               <span>Learned name aliases</span>

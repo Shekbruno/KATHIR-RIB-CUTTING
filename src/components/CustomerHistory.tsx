@@ -1,9 +1,16 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { Clock, Scissors, Receipt, RefreshCw, Trash2, Calendar, Share2, Printer, FileSpreadsheet, AlertCircle, QrCode, DownloadCloud, Pencil, MessageSquare, ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
+import { Clock, Scissors, Receipt, RefreshCw, Trash2, Calendar, Share2, Printer, FileSpreadsheet, AlertCircle, QrCode, DownloadCloud, Pencil, MessageSquare, ArrowUpDown, ArrowUp, ArrowDown, Loader2 } from 'lucide-react';
 import { Customer, Transaction } from '../types';
 import QuickConfirmModal from './QuickConfirmModal';
 import CustomDatePicker from './CustomDatePicker';
 import WhatsAppShareModal from './WhatsAppShareModal';
+import { isBatchItemPaid, isEntryPaid, PAID_CHIP_CLASS, PAID_SURFACE_CLASS } from '../lib/paidStatus';
+import {
+  generateLedgerCardPdf,
+  shareOrDownloadPdf,
+  triggerBlobDownload,
+  ShowToastFn,
+} from '../lib/pdfGenerator';
 
 interface CustomerHistoryProps {
   customer?: Customer | null;
@@ -17,6 +24,7 @@ interface CustomerHistoryProps {
   onMarkAsPrinted?: (txId: string) => void;
   onTriggerPrintPreview?: (type: 'slip' | 'statement' | 'bulk-slips', customer: Customer | null, transactions: Transaction[]) => void;
   onEditTransaction?: (tx: Transaction) => void;
+  showToast?: ShowToastFn;
 }
 
 export default function CustomerHistory({ 
@@ -30,7 +38,8 @@ export default function CustomerHistory({
   printedTxIds = [],
   onMarkAsPrinted,
   onTriggerPrintPreview,
-  onEditTransaction
+  onEditTransaction,
+  showToast
 }: CustomerHistoryProps) {
   const [filter, setFilter] = useState<'all' | 'cutting' | 'payment'>('all');
   const [startDate, setStartDate] = useState('');
@@ -41,6 +50,7 @@ export default function CustomerHistory({
   const [bulkPrintingTxs, setBulkPrintingTxs] = useState<Transaction[] | null>(null);
   const [isWhatsAppModalOpen, setIsWhatsAppModalOpen] = useState(false);
   const [statementFormat, setStatementFormat] = useState<'traditional' | 'table'>('traditional');
+  const [pdfBusy, setPdfBusy] = useState<null | 'download' | 'share'>(null);
 
   const [confirmState, setConfirmState] = useState<{
     isOpen: boolean;
@@ -479,8 +489,86 @@ export default function CustomerHistory({
 
           <div className="flex flex-wrap items-center gap-2">
             <button
+              type="button"
+              disabled={pdfBusy !== null || !customer}
+              onClick={async () => {
+                if (!customer || pdfBusy) return;
+                setPdfBusy('download');
+                try {
+                  const { blob, fileName } = await generateLedgerCardPdf({
+                    customer,
+                    transactions: filteredTx,
+                    style: statementFormat === 'traditional' ? 'traditional' : 'modern',
+                    documentKind: 'ledger',
+                  });
+                  triggerBlobDownload(blob, fileName);
+                  showToast?.(`PDF downloaded: ${fileName}`, 'success');
+                } catch {
+                  showToast?.('Failed to generate ledger PDF.', 'error', {
+                    label: 'Retry',
+                    onClick: () => {
+                      if (onTriggerPrintPreview) onTriggerPrintPreview('statement', customer, filteredTx);
+                    },
+                  });
+                } finally {
+                  setPdfBusy(null);
+                }
+              }}
+              className="flex items-center gap-1.5 px-3 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-bold rounded-xl shadow-sm hover:shadow transition-all cursor-pointer"
+              title="Download Ledger Card as PDF"
+            >
+              {pdfBusy === 'download' ? <Loader2 size={13} className="animate-spin" /> : <DownloadCloud size={13} />}
+              <span>{pdfBusy === 'download' ? 'PREPARING PDF...' : 'DOWNLOAD PDF'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={pdfBusy !== null || !customer}
+              onClick={async () => {
+                if (!customer || pdfBusy) return;
+                setPdfBusy('share');
+                try {
+                  const { blob, fileName } = await generateLedgerCardPdf({
+                    customer,
+                    transactions: filteredTx,
+                    style: statementFormat === 'traditional' ? 'traditional' : 'modern',
+                    documentKind: 'ledger',
+                  });
+                  const result = await shareOrDownloadPdf(blob, fileName, {
+                    shareTitle: fileName,
+                    shareText: `Ledger statement from Kathir Rib Cutting - ${customer.name}`,
+                    customerPhone: customer.phone,
+                  });
+                  if (result.mode === 'shared') {
+                    showToast?.('PDF ready to share!', 'success');
+                  } else if (result.mode === 'downloaded') {
+                    showToast?.(
+                      'PDF saved. Attach it in WhatsApp.',
+                      'info',
+                      result.whatsappUrl
+                        ? { label: 'Open WhatsApp chat', href: result.whatsappUrl }
+                        : undefined
+                    );
+                  }
+                } catch {
+                  showToast?.('Failed to prepare PDF for sharing.', 'error', {
+                    label: 'Retry',
+                    onClick: () => {
+                      if (onTriggerPrintPreview) onTriggerPrintPreview('statement', customer, filteredTx);
+                    },
+                  });
+                } finally {
+                  setPdfBusy(null);
+                }
+              }}
+              className="flex items-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold rounded-xl shadow-sm hover:shadow transition-all cursor-pointer"
+              title="Share Ledger Card PDF"
+            >
+              {pdfBusy === 'share' ? <Loader2 size={13} className="animate-spin" /> : <Share2 size={13} />}
+              <span>{pdfBusy === 'share' ? 'PREPARING PDF...' : 'SHARE PDF'}</span>
+            </button>
+            <button
               onClick={exportToCSV}
-              className="flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-200 hover:border-slate-300 text-slate-700 font-bold rounded-xl shadow-sm hover:shadow transition-all"
+              className="flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-200 hover:border-slate-300 text-slate-700 font-bold rounded-xl shadow-sm hover:shadow transition-all cursor-pointer"
               title="Export ledger entries as CSV sheet"
             >
               <FileSpreadsheet size={13} className="text-emerald-600" />
@@ -488,19 +576,19 @@ export default function CustomerHistory({
             </button>
             <button
               onClick={shareWhatsApp}
-              className="flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-200 hover:border-slate-300 text-slate-700 font-bold rounded-xl shadow-sm hover:shadow transition-all"
+              className="flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-200 hover:border-slate-300 text-slate-700 font-bold rounded-xl shadow-sm hover:shadow transition-all cursor-pointer"
               title="Generate and copy statement to clipboard"
             >
-              <Share2 size={13} className="text-indigo-600" />
-              <span>WHATSAPP SUMMARY</span>
+              <MessageSquare size={13} className="text-indigo-600" />
+              <span>WHATSAPP TEXT</span>
             </button>
             <button
               onClick={handlePrint}
-              className="flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-200 hover:border-slate-300 text-slate-700 font-bold rounded-xl shadow-sm hover:shadow transition-all"
-              title="Print transaction statement"
+              className="flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-200 hover:border-slate-300 text-slate-700 font-bold rounded-xl shadow-sm hover:shadow transition-all cursor-pointer"
+              title="Open Print Preview & Advanced Export"
             >
               <Printer size={13} className="text-indigo-900" />
-              <span>PRINT REPORT</span>
+              <span>PRINT / PREVIEW</span>
             </button>
           </div>
         </div>
@@ -591,10 +679,10 @@ export default function CustomerHistory({
                     });
                   }}
                   className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black uppercase tracking-wider rounded-lg transition-colors shadow-sm cursor-pointer"
-                  title="Download HTML file"
+                  title="Download Slip PDF"
                 >
                   <DownloadCloud size={12} />
-                  <span>Download</span>
+                  <span>Download PDF</span>
                 </button>
                 <button
                   onClick={() => {
@@ -691,22 +779,22 @@ export default function CustomerHistory({
 
                     if (tx.batchItems && tx.batchItems.length > 0) {
                       return tx.batchItems.map((item, sidx) => {
-                        const isItemCredit = Boolean(item.isCredit ?? tx.isCredit);
+                        const isItemPaid = isBatchItemPaid(item, tx);
                         return (
                           <div 
                             key={`${tx.id}-${sidx}`}
                             className={`border-2 rounded-2xl p-3 text-center flex flex-col justify-between h-28 shadow-sm relative transition-all group ${
-                              isItemCredit
-                                ? 'border-rose-500/70 bg-rose-50/70 dark:bg-rose-950/30 hover:border-rose-500'
+                              isItemPaid
+                                ? 'border-emerald-500/70 border-l-4 border-l-emerald-600 bg-emerald-50/85 dark:bg-emerald-950/35 hover:border-emerald-600'
                                 : 'border-emerald-700/30 dark:border-emerald-800/60 bg-white dark:bg-slate-900 hover:border-emerald-600'
                             }`}
                           >
                             <span className="absolute top-1.5 left-2 font-mono text-[9px] text-emerald-700/60 dark:text-emerald-400/60 font-bold">
                               #{sidx + 1}
                             </span>
-                            {isItemCredit && (
-                              <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[8px] font-black uppercase tracking-wider">
-                                CREDIT
+                            {isItemPaid && (
+                              <span className={`absolute top-1.5 right-1.5 ${PAID_CHIP_CLASS}`}>
+                                PAID
                               </span>
                             )}
                             <div className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-1">
@@ -727,21 +815,22 @@ export default function CustomerHistory({
                         );
                       });
                     } else {
+                      const isTxPaid = isEntryPaid(tx);
                       return [(
                         <div 
                           key={tx.id}
                           className={`border-2 rounded-2xl p-3 text-center flex flex-col justify-between h-28 shadow-sm relative transition-all group ${
-                            tx.isCredit
-                              ? 'border-rose-500/70 bg-rose-50/70 dark:bg-rose-950/30 hover:border-rose-500'
+                            isTxPaid
+                              ? 'border-emerald-500/70 border-l-4 border-l-emerald-600 bg-emerald-50/85 dark:bg-emerald-950/35 hover:border-emerald-600'
                               : 'border-emerald-700/30 dark:border-emerald-800/60 bg-white dark:bg-slate-900 hover:border-emerald-600'
                           }`}
                         >
                           <span className="absolute top-1.5 left-2 font-mono text-[9px] text-emerald-700/60 dark:text-emerald-400/60 font-bold">
                             #{txIdx + 1}
                           </span>
-                          {tx.isCredit && (
-                            <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[8px] font-black uppercase tracking-wider">
-                              CREDIT
+                          {isTxPaid && (
+                            <span className={`absolute top-1.5 right-1.5 ${PAID_CHIP_CLASS}`}>
+                              PAID
                             </span>
                           )}
                           <div className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-1">
@@ -945,6 +1034,7 @@ export default function CustomerHistory({
 
                     const isCutting = tx.type === 'cutting';
                     const isSelected = selectedTxIds.includes(tx.id);
+                    const isTxPaid = isCutting && isEntryPaid(tx);
 
                     return (
                       <tr 
@@ -952,8 +1042,8 @@ export default function CustomerHistory({
                         className={`transition-colors ${
                           isSelected 
                             ? 'bg-indigo-500/15 dark:bg-indigo-950/40' 
-                            : tx.isCredit
-                              ? 'bg-rose-50/70 dark:bg-rose-950/20 hover:bg-rose-100/70 dark:hover:bg-rose-950/35'
+                            : isTxPaid
+                              ? `${PAID_SURFACE_CLASS} hover:bg-emerald-100/70 dark:hover:bg-emerald-950/45`
                               : idx % 2 === 0
                                 ? 'bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-800/50'
                                 : 'bg-slate-50/60 dark:bg-slate-900/30 hover:bg-slate-100 dark:hover:bg-slate-800/60'
@@ -989,11 +1079,6 @@ export default function CustomerHistory({
                               {isCutting ? <Scissors size={10} /> : <Receipt size={10} />}
                               {isCutting ? 'Cutting' : 'Payment'}
                             </span>
-                            {isCutting && tx.isCredit && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-rose-600 text-white shadow-sm">
-                                CREDIT
-                              </span>
-                            )}
                             {printedTxIds.includes(tx.id) ? (
                               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[8px] font-black uppercase tracking-wider bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-900">
                                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse"></span>
@@ -1012,11 +1097,6 @@ export default function CustomerHistory({
                             <div className="space-y-1">
                               <div className="flex items-center gap-2 flex-wrap">
                                 <span className="font-black text-slate-800 dark:text-slate-100 uppercase tracking-tight">{tx.fabricType}</span>
-                                {tx.isCredit && (
-                                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-rose-600 text-white">
-                                    CREDIT (UNPAID)
-                                  </span>
-                                )}
                                 {tx.tag && (
                                   <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-tight ${tx.tag === 'Urgent' ? 'bg-rose-100 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/50'}`}>
                                     {tx.tag}
@@ -1046,7 +1126,12 @@ export default function CustomerHistory({
                           )}
                         </td>
                         <td className="p-3.5 text-right font-mono font-black text-sm border-r border-slate-200/50 dark:border-slate-800 text-slate-800 dark:text-slate-100">
-                          {isCutting ? `₹${tx.amount.toLocaleString('en-IN')}` : '—'}
+                          {isCutting ? (
+                            <span className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                              <span>₹{tx.amount.toLocaleString('en-IN')}</span>
+                              {isTxPaid && <span className={PAID_CHIP_CLASS}>PAID</span>}
+                            </span>
+                          ) : '—'}
                         </td>
                         <td className="p-3.5 text-right font-mono font-black text-sm border-r border-slate-200/50 dark:border-slate-800 text-emerald-600 dark:text-emerald-400">
                           {!isCutting ? `₹${Math.abs(tx.amount).toLocaleString('en-IN')}` : '—'}
@@ -1076,7 +1161,7 @@ export default function CustomerHistory({
                                 if (onMarkAsPrinted) onMarkAsPrinted(tx.id);
                               }}
                               className="p-1.5 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-slate-800 rounded-lg transition-all cursor-pointer"
-                              title="Download Receipt HTML"
+                              title="Download Slip PDF"
                             >
                               <DownloadCloud size={14} />
                             </button>

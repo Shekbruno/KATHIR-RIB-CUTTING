@@ -15,7 +15,8 @@ export interface BatchItem {
   weight: number;
   measurement?: string; // e.g. "14 inch"
   rate?: number; // e.g. 210
-  isCredit?: boolean; // true = Credit (unpaid), false/undefined = Paid
+  isCredit?: boolean; // true = Credit (unpaid), false = Paid
+  paid?: boolean; // true = explicitly Paid; undefined/false = Credit (plain)
 }
 
 export interface Transaction {
@@ -39,7 +40,8 @@ export interface Transaction {
   specification?: string; // e.g. "14 inch lot target"
   batchWeights?: string; // list of weights for batch mode, e.g. "10, 15, 12.5"
   batchItems?: BatchItem[]; // separated batch entry items with individual measurements/prices
-  isCredit?: boolean; // true = Credit (amount not yet paid), false/undefined = Paid
+  isCredit?: boolean; // true = Credit (amount not yet paid), false = Paid
+  paid?: boolean; // true = explicitly Paid; undefined/false = Credit (plain)
 }
 
 export interface FabricRates {

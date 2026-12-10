@@ -22,10 +22,21 @@ import {
   Trash2,
   ArrowUpDown,
   ArrowUp,
-  ArrowDown
+  ArrowDown,
+  DownloadCloud,
+  Loader2,
+  MoreVertical
 } from 'lucide-react';
 import { Transaction, Customer, FabricRates } from '../types';
 import DayJournalScanPreviewModal, { ParsedJournalEntry } from './DayJournalScanPreviewModal';
+import { isEntryPaid, PAID_CHIP_CLASS, PAID_SURFACE_CLASS } from '../lib/paidStatus';
+import {
+  buildDailySummaryHtmlDocument,
+  generateDailySummaryPdf,
+  shareOrDownloadPdf,
+  triggerBlobDownload,
+  ShowToastFn,
+} from '../lib/pdfGenerator';
 
 interface DailyJournalTabProps {
   transactions: Transaction[];
@@ -37,7 +48,7 @@ interface DailyJournalTabProps {
   onAddTransaction: (tx: Transaction) => void;
   onAddCustomer: (name: string, phone?: string) => Customer;
   onDeleteTransaction: (txId: string) => void;
-  showToast: (msg: string, type: 'success' | 'error' | 'info') => void;
+  showToast: ShowToastFn;
   isOwnerUnlocked: boolean;
   currentOperator: string;
 }
@@ -71,6 +82,8 @@ export default function DailyJournalTab({
   const [journalSortDir, setJournalSortDir] = useState<'asc' | 'desc'>('desc');
   const [isScanModalOpen, setIsScanModalOpen] = useState(false);
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
+  const [pdfBusy, setPdfBusy] = useState<null | 'download' | 'share'>(null);
+  const [showAdvancedMenu, setShowAdvancedMenu] = useState(false);
 
   // Date Navigation Helpers
   const handleDateChange = (daysOffset: number) => {
@@ -219,6 +232,81 @@ export default function DailyJournalTab({
       return selectedDate;
     }
   }, [selectedDate]);
+
+  const buildDailySummaryPayload = () => ({
+    selectedDate,
+    formattedDate: formattedDateLabel,
+    totalWeight: dayMetrics.totalWeight,
+    totalRolls: dayMetrics.totalRolls,
+    totalBilled: dayMetrics.totalCuttingBilled,
+    totalCash: dayMetrics.totalCashReceived,
+    activeClients: dayMetrics.activeClientsCount,
+    clientSummaries: groupedByCustomer.map((g) => ({
+      customerId: g.customerObj?.id || g.customerName,
+      customerName: g.customerName,
+      totalWeight: g.totalWeight,
+      totalRolls: g.totalRolls,
+      cuttingAmount: g.totalCuttingCharges,
+      paymentAmount: g.totalPaymentReceived,
+      txs: [...g.cuttings, ...g.payments].sort(
+        (a, b) => new Date(a.createdAt || a.date || 0).getTime() - new Date(b.createdAt || b.date || 0).getTime()
+      ),
+    })),
+  });
+
+  const handleDownloadDailyPdf = async () => {
+    if (pdfBusy) return;
+    setPdfBusy('download');
+    try {
+      const { blob, fileName } = await generateDailySummaryPdf(buildDailySummaryPayload());
+      triggerBlobDownload(blob, fileName);
+      showToast(`Daily Summary PDF downloaded: ${fileName}`, 'success');
+    } catch {
+      showToast('Failed to generate Daily Summary PDF.', 'error', {
+        label: 'Retry',
+        onClick: () => {
+          void handleDownloadDailyPdf();
+        },
+      });
+    } finally {
+      setPdfBusy(null);
+    }
+  };
+
+  const handleShareDailyPdf = async () => {
+    if (pdfBusy) return;
+    setPdfBusy('share');
+    try {
+      const { blob, fileName } = await generateDailySummaryPdf(buildDailySummaryPayload());
+      const shareText = `Daily summary from Kathir Rib Cutting - ${formattedDateLabel}`;
+      const result = await shareOrDownloadPdf(blob, fileName, {
+        shareTitle: fileName,
+        shareText,
+      });
+      if (result.mode === 'shared') {
+        showToast('Daily Summary PDF ready to share!', 'success');
+      } else if (result.mode === 'downloaded') {
+        showToast('PDF saved. Attach it in WhatsApp.', 'info');
+      }
+    } catch {
+      showToast('Failed to share Daily Summary PDF.', 'error', {
+        label: 'Retry',
+        onClick: () => {
+          void handleShareDailyPdf();
+        },
+      });
+    } finally {
+      setPdfBusy(null);
+    }
+  };
+
+  const handleDownloadDailyHtml = () => {
+    setShowAdvancedMenu(false);
+    const html = buildDailySummaryHtmlDocument(buildDailySummaryPayload());
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    triggerBlobDownload(blob, `Kathir_Daily_Summary_${selectedDate}.html`);
+    showToast('Daily summary HTML (advanced) downloaded.', 'info');
+  };
 
   // Confirm Save AI Scanned Journal Entries
   const handleConfirmScanSave = (data: {
@@ -455,35 +543,81 @@ export default function DailyJournalTab({
         </div>
 
         {/* Metric 4: Day Actions & Quick Export */}
-        <div className={`p-5 rounded-3xl border shadow-md ${cardBg} flex flex-col justify-between space-y-3`}>
+        <div className={`p-5 rounded-3xl border shadow-md ${cardBg} flex flex-col justify-between space-y-2.5`}>
           <div>
             <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
               Day Actions & Export
             </span>
-            <p className="text-xs font-bold text-slate-700 dark:text-slate-200 mt-1">
-              WhatsApp Summary & Print Day Sheet
+            <p className="text-xs font-bold text-slate-700 dark:text-slate-200 mt-0.5">
+              Daily Summary PDF & Share
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={pdfBusy !== null}
+              onClick={() => void handleDownloadDailyPdf()}
+              className="flex-1 py-2 px-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1 shadow-sm transition-all cursor-pointer"
+            >
+              {pdfBusy === 'download' ? <Loader2 size={13} className="animate-spin" /> : <DownloadCloud size={13} />}
+              <span>{pdfBusy === 'download' ? 'Preparing PDF...' : 'PDF'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={pdfBusy !== null}
+              onClick={() => void handleShareDailyPdf()}
+              className="flex-1 py-2 px-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1 shadow-sm transition-all cursor-pointer"
+            >
+              {pdfBusy === 'share' ? <Loader2 size={13} className="animate-spin" /> : <Share2 size={13} />}
+              <span>{pdfBusy === 'share' ? 'Preparing...' : 'Share PDF'}</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5 relative">
             <button
               type="button"
               onClick={handleShareWhatsApp}
-              className="flex-1 py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-md shadow-emerald-600/20 transition-all cursor-pointer"
+              className="flex-1 py-1.5 px-2.5 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/30 dark:hover:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center justify-center gap-1 transition-all cursor-pointer border border-emerald-200/70 dark:border-emerald-800/50"
             >
-              <Share2 size={15} />
-              <span>WhatsApp</span>
+              <Share2 size={12} />
+              <span>WhatsApp Text</span>
             </button>
 
             <button
               type="button"
               onClick={() => window.print()}
-              className="py-2.5 px-4 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-2xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all cursor-pointer border border-slate-200 dark:border-slate-700"
+              className="py-1.5 px-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center justify-center gap-1 transition-all cursor-pointer border border-slate-200 dark:border-slate-700"
               title="Print Journal Sheet"
             >
-              <Printer size={15} />
+              <Printer size={12} />
               <span>Print</span>
             </button>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowAdvancedMenu((v) => !v)}
+                className="p-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-xl transition-all cursor-pointer border border-slate-200 dark:border-slate-700"
+                title="More export options"
+                aria-label="More export options"
+              >
+                <MoreVertical size={13} />
+              </button>
+              {showAdvancedMenu && (
+                <div className="absolute right-0 bottom-9 w-44 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl py-1.5 z-30">
+                  <button
+                    type="button"
+                    onClick={handleDownloadDailyHtml}
+                    className="w-full px-3 py-2 text-left text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                  >
+                    <FileText size={13} className="text-slate-400" />
+                    <span>HTML (advanced)</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
@@ -622,52 +756,65 @@ export default function DailyJournalTab({
                   <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
                     
                     {/* Cutting Transactions */}
-                    {group.cuttings.map(tx => (
-                      <div key={tx.id} className="p-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-white dark:hover:bg-slate-800/50 transition-colors">
-                        <div className="flex items-center gap-3 min-w-[200px]">
-                          <div className="w-7 h-7 rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
-                            <Scissors size={14} />
+                    {group.cuttings.map(tx => {
+                      const isTxPaid = isEntryPaid(tx);
+                      return (
+                        <div
+                          key={tx.id}
+                          className={`p-3.5 flex flex-wrap items-center justify-between gap-3 transition-colors ${
+                            isTxPaid
+                              ? `${PAID_SURFACE_CLASS} hover:bg-emerald-100/70 dark:hover:bg-emerald-950/45`
+                              : 'hover:bg-white dark:hover:bg-slate-800/50'
+                          }`}
+                        >
+                          <div className="flex items-center gap-3 min-w-[200px]">
+                            <div className="w-7 h-7 rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                              <Scissors size={14} />
+                            </div>
+                            <div>
+                              <div className="font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                                <span>{tx.fabricType || 'Rib 1x1'}</span>
+                                <span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
+                                  {tx.specification || 'Standard'}
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                                {tx.note || 'Cutting Entry'}
+                              </div>
+                            </div>
                           </div>
-                          <div>
-                            <div className="font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                              <span>{tx.fabricType || 'Rib 1x1'}</span>
-                              <span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
-                                {tx.specification || 'Standard'}
+
+                          <div className="flex items-center gap-6 font-mono text-xs">
+                            <div>
+                              <span className="text-[9px] text-slate-400 block font-sans">Weight</span>
+                              <span className="font-black text-emerald-600 dark:text-emerald-400">{tx.weight?.toFixed(2)} kg</span>
+                            </div>
+                            <div>
+                              <span className="text-[9px] text-slate-400 block font-sans">Rate</span>
+                              <span className="font-bold">₹{tx.rate}/kg</span>
+                            </div>
+                            <div className="text-right">
+                              <span className="text-[9px] text-slate-400 block font-sans">Total Charge</span>
+                              <span className="inline-flex items-center justify-end gap-1.5 font-black text-slate-900 dark:text-slate-100">
+                                <span>₹{tx.amount?.toLocaleString('en-IN')}</span>
+                                {isTxPaid && <span className={PAID_CHIP_CLASS}>PAID</span>}
                               </span>
                             </div>
-                            <div className="text-[10px] text-slate-400 font-mono mt-0.5">
-                              {tx.note || 'Cutting Entry'}
-                            </div>
+
+                            {(isOwnerUnlocked || currentOperator) && (
+                              <button
+                                type="button"
+                                onClick={() => onDeleteTransaction(tx.id)}
+                                className="p-1.5 text-slate-400 hover:text-rose-500 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                                title="Delete Transaction"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            )}
                           </div>
                         </div>
-
-                        <div className="flex items-center gap-6 font-mono text-xs">
-                          <div>
-                            <span className="text-[9px] text-slate-400 block font-sans">Weight</span>
-                            <span className="font-black text-emerald-600 dark:text-emerald-400">{tx.weight?.toFixed(2)} kg</span>
-                          </div>
-                          <div>
-                            <span className="text-[9px] text-slate-400 block font-sans">Rate</span>
-                            <span className="font-bold">₹{tx.rate}/kg</span>
-                          </div>
-                          <div className="text-right">
-                            <span className="text-[9px] text-slate-400 block font-sans">Total Charge</span>
-                            <span className="font-black text-indigo-600 dark:text-indigo-400">₹{tx.amount?.toLocaleString('en-IN')}</span>
-                          </div>
-
-                          {(isOwnerUnlocked || currentOperator) && (
-                            <button
-                              type="button"
-                              onClick={() => onDeleteTransaction(tx.id)}
-                              className="p-1.5 text-slate-400 hover:text-rose-500 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
-                              title="Delete Transaction"
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
 
                     {/* Payment Transactions */}
                     {group.payments.map(tx => (

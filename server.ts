@@ -612,26 +612,26 @@ RULES:
 1. CONVERT ALL NUMBER WORDS TO DIGITS (Tamil & English):
    - Examples: "பத்து கிலோ" -> weight 10; "மூன்று புள்ளி இரண்டு" / "மூணு புள்ளி ரெண்டு" -> 3.2; "three point two" -> 3.2; "இருபது" -> 20; "பதினெட்டு" -> 18; "அஞ்சு" / "ஐந்து" -> 5; "பன்னெண்டு" / "பன்னிரண்டு" -> 12; "அரை" -> 0.5; "பத்தரை" -> 10.5.
 2. SPEAKING ORDER (no labels needed):
-   Expected order: customer -> weight -> measurement -> rate (optional).
+   Expected order: customer -> weight -> measurement. Rate is auto-filled from the customer's usual rate.
    - A number with a unit/label word decides its own field:
      * weight: kg, kgs, kilo, kilos, கிலோ, weight, எடை
      * measurement: inch, inches, cm, size, width, இன்ச், அளவு, சைஸ்
-     * rate: rate, ரேட், ரூபாய், rs, rupees, price, விலை, ₹
-   - Numbers WITHOUT a unit are assigned in order to the remaining unfilled fields:
-     1st = weight, 2nd = measurement, 3rd = rate.
-     Example: "10 கிலோ 3.2 18" -> weight=10, measurement="3.2", rate=18.
-     Example: "Murugan 10 kilo 3.2" -> customer=Murugan, weight=10, measurement="3.2" (rate omitted so default is used).
-   - If askedField is set (e.g. "measurement") and the user says ONLY a single unitless number (e.g. "3.2"), assign that number to askedField.
+     * rate: ONLY when accompanied by an explicit rate word: rate, ரேட், ரூபாய், rs, rupees, rupee, price, விலை, ₹, /kg (e.g. "rate 20", "ரேட் 20", "20 rupees").
+   - A BARE NUMBER without an explicit rate word MUST NEVER set or change rate!
+   - Numbers WITHOUT a unit are assigned ONLY to unfilled weight (1st) and measurement (2nd). Never assign a bare 3rd number to rate.
+   - If askedField is "weight" or "measurement" and the user says ONLY a single unitless number (e.g. "3.2"), assign that number to askedField.
 3. CUSTOMER MATCHING & ALIASES:
    - Match spoken customer names (including Tamil script, Tanglish, phonetic variants, partial first names, or listed aliases) to the best customer in the provided list.
    - Return matchedCustomerId and spokenCustomerText (the raw name phrase spoken, so the app can learn aliases).
 4. CORRECTIONS:
-   - Phrases like "change weight to 12", "weight 12", "rate 20", "size 2.8", "எடை 12" -> intent="correction", populate ONLY the field(s) being corrected. Never wipe other fields.
+   - Phrases like "change weight to 12", "weight 12", "rate 20", "ரேட் 20", "20 rupees", "size 2.8", "எடை 12" -> intent="correction", populate ONLY the field(s) being corrected. Never wipe other fields.
 5. CONFIRM SAVE & CANCEL:
    - intent="confirm_save" ONLY when the user clearly says save / ok / okay / yes / confirm / சரி / ஆமா / ஆமாம் / சேவ் (and is not supplying new entry numbers).
    - intent="cancel" ONLY when the user clearly says cancel / discard / clear / reset / வேண்டாம் / கேன்சல்.
 6. PAID / CREDIT & DATE & FABRIC:
-   - Only set isCredit if user explicitly says credit/கடன்/unpaid (true) or paid/cash/பணம் (false).
+   - Default payment mode is Credit (isCredit=true). Do NOT set isCredit unless explicitly spoken.
+   - Set isCredit=false ONLY when user explicitly says "paid", "cash", "பணம்", or "காசு".
+   - Set isCredit=true only if user explicitly says "credit" or "கடன்".
    - Only set date (YYYY-MM-DD) if user explicitly speaks a date like yesterday/நேற்று/today/27 Nov/27/11. Never treat weight/measurement numbers as a date.
    - Only set fabricType if user explicitly mentions Fine or Polyester.
 7. SMALL TALK / CHATTER:

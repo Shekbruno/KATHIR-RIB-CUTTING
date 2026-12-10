@@ -10,6 +10,7 @@ import { Customer, FabricRates, BatchItem, Transaction } from '../types';
 import { DEFAULT_INCH_MEASUREMENTS, DEFAULT_CM_MEASUREMENTS } from '../data';
 import RateSuggestionsModal from './RateSuggestionsModal';
 import { calculateMeasurementRate } from '../lib/pricingRules';
+import { isEntryPaid, PAID_CHIP_CLASS, PAID_DARK_CARD_CLASS } from '../lib/paidStatus';
 
 const getFormattedLocalDateTime = (date: Date = new Date()) => {
   const year = date.getFullYear();
@@ -93,8 +94,8 @@ export default function AdvancedBatchEntryPage({
     }
   };
 
-  // Credit filter & right-panel view states
-  const [creditFilter, setCreditFilter] = useState<'all' | 'credit'>('all');
+  // Payment status filter & right-panel view states
+  const [statusFilter, setStatusFilter] = useState<'all' | 'paid'>('all');
   const [rightPanelTab, setRightPanelTab] = useState<'batch' | 'saved'>('saved');
   const [entryScope, setEntryScope] = useState<'client' | 'all'>('all');
 
@@ -307,7 +308,7 @@ export default function AdvancedBatchEntryPage({
       setWeightError('');
       setLastAddedToast(null);
       setCurrentStep(1);
-      setCreditFilter('all');
+      setStatusFilter('all');
       setEntryScope(selectedCustomerId ? 'client' : 'all');
       setRightPanelTab('saved');
     }
@@ -492,7 +493,8 @@ export default function AdvancedBatchEntryPage({
       weight: w,
       measurement: finalMeas,
       rate: finalRate,
-      isCredit: false
+      paid: false,
+      isCredit: true
     };
 
     setBatchItems(prev => [...prev, newItem]);
@@ -544,9 +546,11 @@ export default function AdvancedBatchEntryPage({
 
   const handleToggleDraftRollCredit = (id: string) => {
     setBatchItems(prev =>
-      prev.map(item =>
-        item.id === id ? { ...item, isCredit: !item.isCredit } : item
-      )
+      prev.map(item => {
+        if (item.id !== id) return item;
+        const nextPaid = !isEntryPaid(item);
+        return { ...item, paid: nextPaid, isCredit: !nextPaid };
+      })
     );
   };
 
@@ -591,24 +595,24 @@ export default function AdvancedBatchEntryPage({
   // Computations for Current Batch
   const totalWeight = batchItems.reduce((sum, item) => sum + item.weight, 0);
   const totalCost = batchItems.reduce((sum, item) => sum + (item.weight * (item.rate ?? activeDefaultRate)), 0);
-  const draftCreditItems = batchItems.filter(item => item.isCredit);
-  const draftCreditAmount = draftCreditItems.reduce((sum, item) => sum + (item.weight * (item.rate ?? activeDefaultRate)), 0);
+  const draftPaidItems = batchItems.filter(item => isEntryPaid(item));
+  const draftPaidAmount = draftPaidItems.reduce((sum, item) => sum + (item.weight * (item.rate ?? activeDefaultRate)), 0);
 
   // Saved Cutting Entries (Database-persisted)
   const scopedSavedEntries = transactions
     .filter(tx => tx.type === 'cutting' && (entryScope === 'all' || !customerId || tx.customerId === customerId))
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
-  const savedCreditEntries = scopedSavedEntries.filter(tx => Boolean(tx.isCredit));
-  const savedCreditAmount = savedCreditEntries.reduce((sum, tx) => sum + Math.abs(tx.amount || 0), 0);
+  const savedPaidEntries = scopedSavedEntries.filter(tx => isEntryPaid(tx));
+  const savedPaidAmount = savedPaidEntries.reduce((sum, tx) => sum + Math.abs(tx.amount || 0), 0);
 
-  // Combined Total Credit Amount shown at the top
-  const totalCreditAmount = savedCreditAmount + draftCreditAmount;
-  const totalCreditCount = savedCreditEntries.length + draftCreditItems.length;
+  // Combined Total Paid Amount shown at the top (credit entries remain plain)
+  const totalPaidAmount = savedPaidAmount + draftPaidAmount;
+  const totalPaidCount = savedPaidEntries.length + draftPaidItems.length;
 
-  // Filtered Lists according to creditFilter
-  const visibleBatchItems = creditFilter === 'credit' ? draftCreditItems : batchItems;
-  const visibleSavedEntries = creditFilter === 'credit' ? savedCreditEntries : scopedSavedEntries;
+  // Filtered Lists according to statusFilter
+  const visibleBatchItems = statusFilter === 'paid' ? draftPaidItems : batchItems;
+  const visibleSavedEntries = statusFilter === 'paid' ? savedPaidEntries : scopedSavedEntries;
 
   // Save Lock / Unlock logic
   const isSaveUnlocked = Boolean(customerId && batchItems.length > 0);
@@ -669,27 +673,27 @@ export default function AdvancedBatchEntryPage({
         </button>
       </div>
 
-      {/* TOP CREDIT SUMMARY & FILTER BAR */}
+      {/* TOP PAID SUMMARY & FILTER BAR */}
       <div className="bg-slate-950 border-b border-slate-800 px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
-        {/* Total Credit Amount Display */}
-        <div className="flex items-center gap-3 bg-rose-500/10 border border-rose-500/30 px-4 py-2 rounded-2xl">
-          <div className="p-2 bg-rose-600/20 text-rose-400 rounded-xl">
-            <CreditCard size={18} />
+        {/* Total Paid Amount Display (only PAID stands out in green) */}
+        <div className="flex items-center gap-3 bg-emerald-950/40 border border-emerald-500/35 border-l-4 border-l-emerald-500 px-4 py-2 rounded-2xl">
+          <div className="p-2 bg-emerald-600/20 text-emerald-400 rounded-xl">
+            <CheckCircle2 size={18} />
           </div>
           <div>
-            <div className="text-[10px] font-black uppercase tracking-wider text-rose-300 flex items-center gap-1.5">
-              <span>Total Credit (Unpaid)</span>
-              <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-mono">
-                {totalCreditCount} {totalCreditCount === 1 ? 'Entry' : 'Entries'}
+            <div className="text-[10px] font-black uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
+              <span>Paid Entries</span>
+              <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-mono">
+                {totalPaidCount} {totalPaidCount === 1 ? 'Entry' : 'Entries'}
               </span>
             </div>
-            <div className="text-xl sm:text-2xl font-black font-mono text-rose-400 leading-tight">
-              ₹{totalCreditAmount.toLocaleString('en-IN')}
+            <div className="text-xl sm:text-2xl font-black font-mono text-emerald-400 leading-tight">
+              ₹{totalPaidAmount.toLocaleString('en-IN')}
             </div>
           </div>
         </div>
 
-        {/* Credit Filter Controls & Scope Switch */}
+        {/* Filter Controls & Scope Switch */}
         <div className="flex flex-wrap items-center gap-2">
           {/* Scope: Active Client vs All Clients */}
           {customerId && (
@@ -719,7 +723,7 @@ export default function AdvancedBatchEntryPage({
             </div>
           )}
 
-          {/* Filter: All Entries vs Credit Only */}
+          {/* Filter: All Entries vs Paid Only */}
           <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800">
             <span className="text-[9px] font-black uppercase tracking-wider text-slate-500 px-2 flex items-center gap-1">
               <Filter size={11} />
@@ -727,9 +731,9 @@ export default function AdvancedBatchEntryPage({
             </span>
             <button
               type="button"
-              onClick={() => setCreditFilter('all')}
+              onClick={() => setStatusFilter('all')}
               className={`px-3 py-1.5 rounded-lg text-[11px] font-black uppercase tracking-wider transition-all cursor-pointer ${
-                creditFilter === 'all'
+                statusFilter === 'all'
                   ? 'bg-indigo-600 text-white shadow'
                   : 'text-slate-400 hover:text-white'
               }`}
@@ -739,22 +743,22 @@ export default function AdvancedBatchEntryPage({
             <button
               type="button"
               onClick={() => {
-                setCreditFilter('credit');
-                if (draftCreditItems.length === 0) {
+                setStatusFilter('paid');
+                if (draftPaidItems.length === 0) {
                   setRightPanelTab('saved');
                 }
               }}
               className={`px-3 py-1.5 rounded-lg text-[11px] font-black uppercase tracking-wider transition-all cursor-pointer flex items-center gap-1.5 ${
-                creditFilter === 'credit'
-                  ? 'bg-rose-600 text-white shadow shadow-rose-600/30'
-                  : 'text-rose-300 hover:bg-rose-500/10'
+                statusFilter === 'paid'
+                  ? 'bg-emerald-600 text-white shadow shadow-emerald-600/30'
+                  : 'text-emerald-300 hover:bg-emerald-500/10'
               }`}
             >
-              <span>Credit Only</span>
+              <span>Paid Only</span>
               <span className={`px-1.5 py-0.2 rounded-full text-[9px] font-mono ${
-                creditFilter === 'credit' ? 'bg-white/20 text-white' : 'bg-rose-500/20 text-rose-300'
+                statusFilter === 'paid' ? 'bg-white/20 text-white' : 'bg-emerald-500/20 text-emerald-300'
               }`}>
-                {totalCreditCount}
+                {totalPaidCount}
               </span>
             </button>
           </div>
@@ -1936,7 +1940,8 @@ export default function AdvancedBatchEntryPage({
                               weight: w,
                               measurement: rollMeasurement || undefined,
                               rate: useRate,
-                              isCredit: false
+                              paid: false,
+                              isCredit: true
                             }));
                             setBatchItems(prev => [...prev, ...newRolls]);
                             setQuickBatchRawText('');
@@ -1996,7 +2001,8 @@ export default function AdvancedBatchEntryPage({
                             weight: w,
                             measurement: rollMeasurement || undefined,
                             rate: useRate,
-                            isCredit: false
+                            paid: false,
+                            isCredit: true
                           }
                         ]);
                         setQuickTouchWeight('');
@@ -2275,36 +2281,38 @@ export default function AdvancedBatchEntryPage({
             </div>
 
             {rightPanelTab === 'saved' ? (
-              /* SAVED DATABASE ENTRIES WITH ONE-TAP MARK AS CREDIT TOGGLE */
+              /* SAVED DATABASE ENTRIES — CREDIT IS PLAIN, ONLY PAID STANDS OUT IN GREEN */
               <div className="flex-1 flex flex-col overflow-hidden gap-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">
-                    {creditFilter === 'credit' ? 'Filtered: Credit (Unpaid) Entries Only' : 'All Saved Cutting Entries'}
+                    {statusFilter === 'paid' ? 'Filtered: Paid Entries Only' : 'All Saved Cutting Entries'}
                     <span className="hidden sm:inline text-slate-500 font-bold normal-case ml-2">
-                      (↑/↓ move, Enter/Space toggles Credit)
+                      (↑/↓ move, Enter/Space toggles Paid)
                     </span>
                   </span>
-                  <span className="text-[10px] font-mono font-bold text-rose-400 shrink-0">
-                    {savedCreditEntries.length} Credit • ₹{savedCreditAmount.toLocaleString('en-IN')}
-                  </span>
+                  {savedPaidEntries.length > 0 && (
+                    <span className="text-[10px] font-mono font-bold text-emerald-400 shrink-0">
+                      {savedPaidEntries.length} Paid • ₹{savedPaidAmount.toLocaleString('en-IN')}
+                    </span>
+                  )}
                 </div>
 
                 {visibleSavedEntries.length === 0 ? (
                   <div className="flex-1 border border-dashed border-slate-800 rounded-3xl flex flex-col items-center justify-center p-6 text-slate-500 text-center">
                     <CreditCard size={34} className="text-slate-700 stroke-[1.5] mb-2" />
                     <span className="text-xs font-black text-slate-400">
-                      {creditFilter === 'credit' ? 'No Credit entries found' : 'No saved cutting entries yet'}
+                      {statusFilter === 'paid' ? 'No Paid entries found' : 'No saved cutting entries yet'}
                     </span>
                     <span className="text-[10px] text-slate-500 mt-1 max-w-[240px]">
-                      {creditFilter === 'credit'
-                        ? 'Switch filter back to "All Entries" and tap "Mark as Credit" on any unpaid entry.'
-                        : 'Save a cutting entry on the left or in the Cutting Entry Form to track Credit/Paid status here.'}
+                      {statusFilter === 'paid'
+                        ? 'Switch filter back to "All Entries" and tap "Mark as Paid" on any paid entry.'
+                        : 'Save a cutting entry on the left or in the Cutting Entry Form to view it here.'}
                     </span>
                   </div>
                 ) : (
                   <div className="flex-1 overflow-y-auto space-y-2.5 pr-1.5 scrollbar-thin">
                     {visibleSavedEntries.map((tx, rowIdx) => {
-                      const isCredit = Boolean(tx.isCredit);
+                      const isPaid = isEntryPaid(tx);
                       return (
                         <div
                           key={tx.id}
@@ -2328,8 +2336,8 @@ export default function AdvancedBatchEntryPage({
                             }
                           }}
                           className={`p-3.5 rounded-2xl border transition-all space-y-2.5 shadow-sm outline-none focus:ring-2 focus:ring-indigo-400 focus:border-indigo-400 ${
-                            isCredit
-                              ? 'bg-rose-950/35 border-rose-500/60 ring-1 ring-rose-500/20'
+                            isPaid
+                              ? PAID_DARK_CARD_CLASS
                               : 'bg-slate-900/90 border-slate-800 hover:border-slate-700'
                           }`}
                         >
@@ -2339,15 +2347,6 @@ export default function AdvancedBatchEntryPage({
                                 <span className="text-xs font-black text-white truncate">
                                   {tx.customerName}
                                 </span>
-                                {isCredit ? (
-                                  <span className="px-2 py-0.5 rounded-md bg-rose-600 text-white text-[9px] font-black uppercase tracking-wider shadow-sm">
-                                    CREDIT
-                                  </span>
-                                ) : (
-                                  <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[9px] font-black uppercase tracking-wider">
-                                    PAID
-                                  </span>
-                                )}
                               </div>
                               <div className="text-[10px] text-slate-400 font-mono flex items-center gap-2 flex-wrap">
                                 <span className="flex items-center gap-1 text-slate-300 font-bold">
@@ -2366,8 +2365,15 @@ export default function AdvancedBatchEntryPage({
                             </div>
 
                             <div className="text-right shrink-0 font-mono">
-                              <div className={`text-sm font-black ${isCredit ? 'text-rose-400' : 'text-emerald-400'}`}>
-                                ₹{Math.abs(tx.amount || 0).toLocaleString('en-IN')}
+                              <div className="flex items-center justify-end gap-1.5">
+                                <span className={`text-sm font-black ${isPaid ? 'text-emerald-400' : 'text-slate-100'}`}>
+                                  ₹{Math.abs(tx.amount || 0).toLocaleString('en-IN')}
+                                </span>
+                                {isPaid && (
+                                  <span className={PAID_CHIP_CLASS}>
+                                    PAID
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[9px] text-slate-500 uppercase font-bold">
                                 {tx.fabricType || 'Cutting'}
@@ -2377,26 +2383,26 @@ export default function AdvancedBatchEntryPage({
 
                           <div className="flex items-center justify-between pt-2 border-t border-slate-800/70 gap-2">
                             <span className="text-[10px] text-slate-500 truncate">
-                              {tx.note || (isCredit ? 'Amount not yet paid' : 'Marked as paid')}
+                              {tx.note || (isPaid ? 'Paid entry' : 'Cutting entry')}
                             </span>
                             <button
                               type="button"
                               onClick={() => onToggleCredit?.(tx.id)}
                               className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all flex items-center gap-1.5 cursor-pointer shrink-0 active:scale-95 ${
-                                isCredit
-                                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
-                                  : 'bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40'
+                                isPaid
+                                  ? 'bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700'
+                                  : 'bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40'
                               }`}
                             >
-                              {isCredit ? (
+                              {isPaid ? (
                                 <>
-                                  <CheckCircle2 size={12} />
-                                  <span>Clear to Paid</span>
+                                  <CreditCard size={12} />
+                                  <span>Set as Credit</span>
                                 </>
                               ) : (
                                 <>
-                                  <CreditCard size={12} />
-                                  <span>Mark as Credit</span>
+                                  <CheckCircle2 size={12} />
+                                  <span>Mark as Paid</span>
                                 </>
                               )}
                             </button>
@@ -2408,7 +2414,7 @@ export default function AdvancedBatchEntryPage({
                 )}
               </div>
             ) : (
-              /* CURRENT DRAFT BATCH ROLLS WITH ONE-TAP MARK AS CREDIT TOGGLE */
+              /* CURRENT DRAFT BATCH ROLLS — CREDIT IS PLAIN, ONLY PAID STANDS OUT IN GREEN */
               <div className="flex-1 flex flex-col overflow-hidden gap-3">
                 <div className="flex items-center justify-between">
                   <h3 className="text-xs font-black uppercase tracking-widest text-slate-300 flex items-center gap-2">
@@ -2432,7 +2438,7 @@ export default function AdvancedBatchEntryPage({
                   <div className="flex-1 border border-dashed border-slate-800 rounded-3xl flex flex-col items-center justify-center p-6 text-slate-500">
                     <Layers size={38} className="text-slate-700 stroke-[1.5] mb-2 animate-pulse" />
                     <span className="text-xs font-black text-slate-400">
-                      {creditFilter === 'credit' ? 'No Credit rolls in current batch' : 'Batch is currently empty'}
+                      {statusFilter === 'paid' ? 'No Paid rolls in current batch' : 'Batch is currently empty'}
                     </span>
                     <span className="text-[10px] text-slate-500 text-center mt-1 max-w-[220px]">
                       Follow <strong>Step 1 (Date)</strong> ➔ <strong>Step 2 (Weight)</strong> ➔ <strong>Step 3 (Width)</strong> ➔ <strong>Step 4 (Rate)</strong> to add rolls.
@@ -2441,7 +2447,7 @@ export default function AdvancedBatchEntryPage({
                 ) : (
                   <div className="flex-1 overflow-y-auto space-y-2 pr-1.5 scrollbar-thin">
                     {visibleBatchItems.map((item, index) => {
-                      const isCredit = Boolean(item.isCredit);
+                      const isPaid = isEntryPaid(item);
                       return (
                         <div
                           key={item.id}
@@ -2465,8 +2471,8 @@ export default function AdvancedBatchEntryPage({
                             }
                           }}
                           className={`p-3 rounded-2xl border transition-all space-y-2 text-xs font-mono shadow-sm outline-none focus:ring-2 focus:ring-indigo-400 focus:border-indigo-400 ${
-                            isCredit
-                              ? 'bg-rose-950/35 border-rose-500/60 ring-1 ring-rose-500/20'
+                            isPaid
+                              ? PAID_DARK_CARD_CLASS
                               : 'bg-slate-900/90 border-slate-800'
                           }`}
                         >
@@ -2478,15 +2484,6 @@ export default function AdvancedBatchEntryPage({
                               <div>
                                 <div className="flex items-center gap-1.5">
                                   <span className="font-black text-white text-sm">{item.weight.toFixed(2)} kg</span>
-                                  {isCredit ? (
-                                    <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-sans font-black uppercase tracking-wider">
-                                      CREDIT
-                                    </span>
-                                  ) : (
-                                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[9px] font-sans font-black uppercase tracking-wider">
-                                      PAID
-                                    </span>
-                                  )}
                                 </div>
                                 <span className="text-[10px] text-slate-400 block mt-0.5">
                                   Width: <span className="font-bold text-slate-200">{item.measurement || '24 inch'}</span>
@@ -2496,8 +2493,15 @@ export default function AdvancedBatchEntryPage({
 
                             <div className="flex items-center gap-2.5">
                               <div className="text-right">
-                                <div className={`font-black ${isCredit ? 'text-rose-400' : 'text-emerald-400'}`}>
-                                  ₹{(item.weight * (item.rate ?? activeDefaultRate)).toLocaleString()}
+                                <div className="flex items-center justify-end gap-1.5">
+                                  <span className={`font-black ${isPaid ? 'text-emerald-400' : 'text-slate-100'}`}>
+                                    ₹{(item.weight * (item.rate ?? activeDefaultRate)).toLocaleString()}
+                                  </span>
+                                  {isPaid && (
+                                    <span className={PAID_CHIP_CLASS}>
+                                      PAID
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="text-[9px] text-slate-500">
                                   @ ₹{item.rate ?? activeDefaultRate}/kg
@@ -2519,20 +2523,20 @@ export default function AdvancedBatchEntryPage({
                               type="button"
                               onClick={() => handleToggleDraftRollCredit(item.id)}
                               className={`px-3 py-1 rounded-xl font-sans text-[10px] font-black uppercase tracking-wider transition-all flex items-center gap-1.5 cursor-pointer active:scale-95 ${
-                                isCredit
-                                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                                  : 'bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40'
+                                isPaid
+                                  ? 'bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700'
+                                  : 'bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40'
                               }`}
                             >
-                              {isCredit ? (
+                              {isPaid ? (
                                 <>
-                                  <CheckCircle2 size={11} />
-                                  <span>Clear to Paid</span>
+                                  <CreditCard size={11} />
+                                  <span>Set as Credit</span>
                                 </>
                               ) : (
                                 <>
-                                  <CreditCard size={11} />
-                                  <span>Mark as Credit</span>
+                                  <CheckCircle2 size={11} />
+                                  <span>Mark as Paid</span>
                                 </>
                               )}
                             </button>

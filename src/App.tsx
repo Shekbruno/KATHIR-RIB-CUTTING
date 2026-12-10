@@ -1,9 +1,14 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import QuickConfirmModal from './components/QuickConfirmModal';
 import PrintPreviewModal from './components/PrintPreviewModal';
 import RateSuggestionsModal from './components/RateSuggestionsModal';
 import DesktopShortcutsModal from './components/DesktopShortcutsModal';
+import {
+  generateSingleSlipPdf,
+  triggerBlobDownload,
+  ToastAction,
+} from './lib/pdfGenerator';
 import { 
   Search, 
   Plus, 
@@ -94,9 +99,16 @@ import SyncDashboardModal from './components/SyncDashboardModal';
 import RevokedSessionOverlay from './components/ActiveSessionsGuard';
 import UserLoginModal from './components/UserLoginModal';
 import { VoiceEntryModal } from './components/VoiceEntryModal';
+import FloatingAssistantButton, {
+  AssistantFabSettings,
+  ASSISTANT_FAB_POS_KEY,
+  loadAssistantFabSettings,
+  saveAssistantFabSettings
+} from './components/FloatingAssistantButton';
 import OutdatedLinkModal from './components/OutdatedLinkModal';
 import BulkClientEditModal from './components/BulkClientEditModal';
 import { calculateMeasurementRate } from './lib/pricingRules';
+import { isEntryPaid, PAID_CHIP_CLASS, PAID_SURFACE_CLASS } from './lib/paidStatus';
 import {
   getTodayLocalDateStr,
   getYesterdayLocalDateStr,
@@ -979,6 +991,24 @@ export default function App() {
   const [isRateSuggestionsModalOpen, setIsRateSuggestionsModalOpen] = useState(false);
   const [isFabricDropdownOpen, setIsFabricDropdownOpen] = useState(false);
   const [isVoiceEntryModalOpen, setIsVoiceEntryModalOpen] = useState(false);
+  const [assistantFabSettings, setAssistantFabSettings] = useState<AssistantFabSettings>(() => loadAssistantFabSettings());
+  const [assistantFabResetSignal, setAssistantFabResetSignal] = useState<number>(0);
+
+  const handleUpdateAssistantFabSettings = useCallback((next: AssistantFabSettings) => {
+    setAssistantFabSettings(next);
+    saveAssistantFabSettings(next);
+  }, []);
+
+  const handleResetAssistantFabPosition = useCallback(() => {
+    try {
+      localStorage.removeItem(ASSISTANT_FAB_POS_KEY);
+    } catch {
+      // ignore
+    }
+    setAssistantFabResetSignal(prev => prev + 1);
+    showToast('Floating assistant button reset to bottom-right', 'info');
+  }, []);
+
   const [isMobileRatesOpen, setIsMobileRatesOpen] = useState(false);
   const [isMobileMatrixOpen, setIsMobileMatrixOpen] = useState(false);
   const [isMobileExtrasOpen, setIsMobileExtrasOpen] = useState(false);
@@ -993,7 +1023,8 @@ export default function App() {
     isCredit?: boolean;
     note?: string;
   }) => {
-    const cust = customers.find(c => c.id === voiceData.customerId) || selectedCustomer;
+    const liveCustomers = stateRef.current.customers || [];
+    const cust = liveCustomers.find(c => c.id === voiceData.customerId);
     if (!cust) {
       showToast('Client not found', 'error');
       return;
@@ -1004,16 +1035,17 @@ export default function App() {
     const nowISO = now.toISOString();
     const selectedDateStr = voiceData.date && /^\d{4}-\d{2}-\d{2}$/.test(voiceData.date)
       ? voiceData.date
-      : (entryDate || getTodayLocalDateStr());
+      : getTodayLocalDateStr();
 
     let entryISO = nowISO;
     if (/^\d{4}-\d{2}-\d{2}$/.test(selectedDateStr)) {
       const [y, m, d] = selectedDateStr.split('-').map(Number);
-      entryISO = new Date(y, m - 1, d, now.getHours(), now.getMinutes(), now.getSeconds()).toISOString();
+      entryISO = new Date(y, m - 1, d, now.getHours(), now.getMinutes(), now.getSeconds(), now.getMilliseconds()).toISOString();
     }
 
-    const newTxId = 'tx_' + Date.now();
-    const isCreditEntry = Boolean(voiceData.isCredit);
+    const newTxId = `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    // Voice entries default to Credit unless explicitly marked Paid (isCredit === false)
+    const isCreditEntry = voiceData.isCredit !== false;
 
     const newTransaction: Transaction = {
       id: newTxId,
@@ -1031,38 +1063,88 @@ export default function App() {
       recordedBy: 'Manager',
       tag: 'Regular',
       specification: voiceData.measurement || undefined,
-      isCredit: isCreditEntry
+      isCredit: isCreditEntry,
+      paid: !isCreditEntry
     };
-
-    const updatedTransactions = [newTransaction, ...transactions];
-    const updatedCustomers = customers.map(c => {
-      if (c.id === cust.id) {
-        return {
-          ...c,
-          balance: c.balance + finalAmount,
-          lastActive: nowISO
-        };
-      }
-      return c;
-    });
 
     const auditEntry: AuditLog = {
-      id: 'audit_' + Date.now(),
+      id: `audit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       timestamp: nowISO,
       operator: 'Operator (Voice)',
-      action: isCreditEntry ? 'Voice Credit Entry Created' : 'Voice Ledger Entry Created',
-      details: `Voice entry${isCreditEntry ? ' [CREDIT]' : ''}: ${voiceData.weight}kg (${voiceData.fabricType}) @ ₹${voiceData.rate}/kg = ₹${finalAmount} on ${selectedDateStr} for ${cust.name}`
+      action: isCreditEntry ? 'Voice Credit Entry Created' : 'Voice Paid Entry Created',
+      details: `Voice entry [${isCreditEntry ? 'CREDIT' : 'PAID'}]: ${voiceData.weight}kg (${voiceData.fabricType}) @ ₹${voiceData.rate}/kg = ₹${finalAmount} on ${selectedDateStr} for ${cust.name}`
     };
 
-    setTransactions(updatedTransactions);
-    setCustomers(updatedCustomers);
-    const newLogs = [auditEntry, ...auditLogs];
-    setAuditLogs(newLogs);
+    // Synchronously compute next snapshots from live ref and apply functional state updates
+    // so React state, stateRef, and localStorage update immediately without stale closures
+    let nextTransactions: Transaction[] = [newTransaction, ...(stateRef.current.transactions || [])];
+    let nextCustomers: Customer[] = (stateRef.current.customers || []).map(c =>
+      c.id === cust.id
+        ? {
+            ...c,
+            balance: c.balance + finalAmount,
+            lastActive: nowISO
+          }
+        : c
+    );
+    let nextAuditLogs: AuditLog[] = [auditEntry, ...(stateRef.current.auditLogs || [])].slice(0, 200);
 
-    persist(updatedCustomers, updatedTransactions, rates);
+    stateRef.current.transactions = nextTransactions;
+    stateRef.current.customers = nextCustomers;
+    stateRef.current.auditLogs = nextAuditLogs;
+
+    setTransactions(prev => {
+      if (prev.some(t => t.id === newTransaction.id)) return prev;
+      const updated = [newTransaction, ...prev];
+      stateRef.current.transactions = updated;
+      return updated;
+    });
+
+    setCustomers(prev => {
+      const updated = prev.map(c => {
+        if (c.id === cust.id) {
+          return {
+            ...c,
+            balance: c.balance + finalAmount,
+            lastActive: nowISO
+          };
+        }
+        return c;
+      });
+      stateRef.current.customers = updated;
+      return updated;
+    });
+
+    setAuditLogs(prev => {
+      if (prev.some(l => l.id === auditEntry.id)) return prev;
+      const updated = [auditEntry, ...prev].slice(0, 200);
+      stateRef.current.auditLogs = updated;
+      return updated;
+    });
+
+    // Save locally immediately (never block UI on network sync)
+    saveLocalData(
+      stateRef.current.customers,
+      stateRef.current.transactions,
+      stateRef.current.rates,
+      stateRef.current.employees,
+      stateRef.current.attendance,
+      stateRef.current.wagePayments,
+      stateRef.current.auditLogs,
+      stateRef.current.inchMeasurements,
+      stateRef.current.cmMeasurements
+    );
+
+    // Sync to server afterwards without delaying or blocking local UI updates
+    if (isSyncEnabled && syncRoom.trim()) {
+      const targetRoom = syncRoom;
+      queueMicrotask(() => {
+        syncWithServer(targetRoom);
+      });
+    }
 
     showToast(
-      `Saved ${isCreditEntry ? 'CREDIT ' : ''}Voice Entry: ₹${finalAmount.toLocaleString('en-IN')} (${voiceData.weight} kg @ ₹${voiceData.rate}) for ${cust.name}`,
+      `Saved ${isCreditEntry ? 'CREDIT' : 'PAID'} Voice Entry: ₹${finalAmount.toLocaleString('en-IN')} (${voiceData.weight} kg @ ₹${voiceData.rate}) for ${cust.name}`,
       'success'
     );
   };
@@ -1127,7 +1209,12 @@ export default function App() {
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
 
   // --- TOAST NOTIFICATIONS ---
-  const [toast, setToast] = useState<{ message: string; type: 'success' | 'info' | 'error' } | null>(null);
+  const [toast, setToast] = useState<{
+    message: string;
+    type: 'success' | 'info' | 'error';
+    action?: ToastAction;
+  } | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const dateInputRef = useRef<HTMLInputElement>(null);
   const weightInputRef = useRef<HTMLInputElement>(null);
@@ -1136,6 +1223,7 @@ export default function App() {
   const rateOverrideInputRef = useRef<HTMLInputElement>(null);
   const dateCalendarContainerRef = useRef<HTMLDivElement>(null);
   const isSyncingRef = useRef<boolean>(false);
+  const pendingSyncRoomRef = useRef<string | null>(null);
 
   // --- FRONT PAGE QUICK CASH DESK STATES ---
   const [quickCashMode, setQuickCashMode] = useState<'expense' | 'income'>('expense');
@@ -1565,7 +1653,10 @@ export default function App() {
   const syncWithServer = async (roomName: string) => {
     if (!roomName.trim()) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-    if (isSyncingRef.current) return;
+    if (isSyncingRef.current) {
+      pendingSyncRoomRef.current = roomName;
+      return;
+    }
 
     isSyncingRef.current = true;
     setSyncStatus('syncing');
@@ -1838,8 +1929,43 @@ export default function App() {
         return;
       }
 
-      setCustomers(merged.customers || []);
-      setTransactions(merged.transactions || []);
+      const mergedDeletedIds = Array.from(
+        new Set([...(stateRef.current.deletedIds || []), ...(merged.deletedIds || [])])
+      );
+
+      // Merge server response WITH live local state so entries saved while sync was in-flight are NEVER overwritten
+      const safeCustomers = mergeClientEntities(
+        merged.customers || [],
+        stateRef.current.customers || [],
+        [],
+        mergedDeletedIds,
+        'id'
+      );
+      const safeTransactions = mergeClientEntities(
+        merged.transactions || [],
+        stateRef.current.transactions || [],
+        [],
+        mergedDeletedIds,
+        'id'
+      );
+      const safeAuditLogs = mergeClientEntities(
+        merged.auditLogs || [],
+        stateRef.current.auditLogs || [],
+        [],
+        [],
+        'id'
+      ).slice(0, 200);
+
+      setCustomers(prev => {
+        const next = mergeClientEntities(merged.customers || [], prev, [], mergedDeletedIds, 'id');
+        stateRef.current.customers = next;
+        return next;
+      });
+      setTransactions(prev => {
+        const next = mergeClientEntities(merged.transactions || [], prev, [], mergedDeletedIds, 'id');
+        stateRef.current.transactions = next;
+        return next;
+      });
       if (merged.rates) setRates(merged.rates);
       if (merged.ratesUpdatedAt) {
         setRatesUpdatedAt(merged.ratesUpdatedAt);
@@ -1851,14 +1977,20 @@ export default function App() {
       if (merged.employees) setEmployees(merged.employees);
       if (merged.attendance) setAttendance(merged.attendance);
       if (merged.wagePayments) setWagePayments(merged.wagePayments);
-      if (merged.auditLogs) setAuditLogs(merged.auditLogs);
+      if (merged.auditLogs) {
+        setAuditLogs(prev => {
+          const next = mergeClientEntities(merged.auditLogs || [], prev, [], [], 'id').slice(0, 200);
+          stateRef.current.auditLogs = next;
+          return next;
+        });
+      }
       if (merged.userAccounts && Array.isArray(merged.userAccounts) && merged.userAccounts.length > 0) {
         setUserAccounts(merged.userAccounts);
         localStorage.setItem('kathir_user_accounts', JSON.stringify(merged.userAccounts));
       }
       if (merged.deletedIds) {
-        setDeletedIds(merged.deletedIds);
-        localStorage.setItem('rib_cutting_deleted_ids', JSON.stringify(merged.deletedIds));
+        setDeletedIds(mergedDeletedIds);
+        localStorage.setItem('rib_cutting_deleted_ids', JSON.stringify(mergedDeletedIds));
       }
       if (merged.inchMeasurements) setInchMeasurements(merged.inchMeasurements);
       if (merged.cmMeasurements) setCmMeasurements(merged.cmMeasurements);
@@ -1877,10 +2009,10 @@ export default function App() {
         localStorage.setItem('kathir_ledger_removed_specs', JSON.stringify(merged.removedSpecs));
       }
 
-      // Immediately update stateRef.current with merged data
+      // Immediately update stateRef.current with post-merge data (preserving any in-flight local saves)
       stateRef.current = {
-        customers: merged.customers || [],
-        transactions: merged.transactions || [],
+        customers: safeCustomers,
+        transactions: safeTransactions,
         rates: merged.rates || DEFAULT_RATES,
         ratesUpdatedAt: merged.ratesUpdatedAt || new Date(0).toISOString(),
         expenses: merged.expenses || [],
@@ -1888,9 +2020,9 @@ export default function App() {
         employees: merged.employees || [],
         attendance: merged.attendance || [],
         wagePayments: merged.wagePayments || [],
-        auditLogs: merged.auditLogs || [],
+        auditLogs: safeAuditLogs,
         userAccounts: merged.userAccounts || [],
-        deletedIds: merged.deletedIds || [],
+        deletedIds: mergedDeletedIds,
         inchMeasurements: merged.inchMeasurements || DEFAULT_INCH_MEASUREMENTS,
         cmMeasurements: merged.cmMeasurements || DEFAULT_CM_MEASUREMENTS,
         measurementsUpdatedAt: merged.measurementsUpdatedAt || new Date(0).toISOString(),
@@ -1901,13 +2033,13 @@ export default function App() {
       };
 
       saveLocalData(
-        merged.customers || [], 
-        merged.transactions || [], 
+        safeCustomers, 
+        safeTransactions, 
         merged.rates || {},
         merged.employees || [],
         merged.attendance || [],
         merged.wagePayments || [],
-        merged.auditLogs || [],
+        safeAuditLogs,
         merged.inchMeasurements,
         merged.cmMeasurements
       );
@@ -1924,6 +2056,13 @@ export default function App() {
       setSyncStatus('idle');
     } finally {
       isSyncingRef.current = false;
+      const queuedRoom = pendingSyncRoomRef.current;
+      if (queuedRoom) {
+        pendingSyncRoomRef.current = null;
+        queueMicrotask(() => {
+          syncWithServer(queuedRoom);
+        });
+      }
     }
   };
 
@@ -2021,15 +2160,24 @@ export default function App() {
   };
 
   // Show inline toast that auto-fades
-  const showToast = (message: string, type: 'success' | 'info' | 'error' = 'success') => {
-    if (!globalNotifications && type !== 'error') return; // Respect global mute for standard toast alerts
+  const showToast = (
+    message: string,
+    type: 'success' | 'info' | 'error' = 'success',
+    action?: ToastAction
+  ) => {
+    if (!globalNotifications && type !== 'error' && !action) return; // Always allow error or actionable toasts
     if (globalNotifications && type === 'success') {
       playNotificationSound();
     }
-    setToast({ message, type });
-    setTimeout(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast({ message, type, action });
+    toastTimerRef.current = setTimeout(() => {
       setToast(null);
-    }, 4000);
+      toastTimerRef.current = null;
+    }, action ? 9000 : 4000);
   };
 
   // Load initial data
@@ -3132,79 +3280,25 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
-  // Download a single receipt as HTML file
-  const handleDownloadSingleTxHTML = (tx: Transaction) => {
-    const txDateStr = new Date(tx.createdAt).toLocaleString('en-IN');
-    const isCutting = tx.type === 'cutting';
-    const descHtml = isCutting ? `
-      <div class="flex justify-between font-bold text-slate-900 text-sm">
-        <span>${tx.fabricType} Cutting</span>
-        <span>₹${tx.amount.toLocaleString('en-IN')}</span>
-      </div>
-      <div class="flex justify-between text-xs text-slate-500 mt-1">
-        <span>Weight: ${tx.weight?.toFixed(2)} kg @ ₹${tx.rate}/kg</span>
-      </div>
-      ${tx.specification ? `<div class="text-[11px] text-indigo-600 mt-1">Spec: ${tx.specification}</div>` : ''}
-      ${tx.batchWeights ? `<div class="text-[10px] text-slate-400 mt-1">Rolls: ${tx.batchWeights}</div>` : ''}
-    ` : `
-      <div class="flex justify-between font-bold text-green-700 text-sm">
-        <span>Payment Received</span>
-        <span>-₹${Math.abs(tx.amount).toLocaleString('en-IN')}</span>
-      </div>
-      <div class="flex justify-between text-xs text-slate-500 mt-1">
-        <span>Method/Note: ${tx.note || 'Cash/UPI'}</span>
-      </div>
-    `;
-
-    const htmlContent = `
-      <div class="text-center space-y-1 mb-6 border-b border-dashed border-slate-300 pb-4">
-        <!-- Simplified Logo -->
-        <div style="display: flex; justify-content: center; margin-bottom: 6px;">
-          <div style="border: 1px solid #000; border-radius: 50%; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; font-family: Georgia, serif; font-weight: 900; font-style: italic; font-size: 14px; margin: 0 auto;">
-            K
-          </div>
-        </div>
-        <h4 class="text-lg font-black tracking-tight text-slate-950 uppercase" style="margin: 4px 0 0 0;">KATHIR RIB CUTTING</h4>
-        <p class="text-[10px] text-slate-800 font-sans font-semibold">60 Feet Road West, Velliangkadu, Tirupur - 641 604.</p>
-        <p class="text-[10px] text-slate-700 font-mono font-bold">Cell: 91719 32090, 89730 61903</p>
-        <p class="text-[9px] text-slate-400 font-sans mt-2 uppercase tracking-widest">Continuous Ledger Receipt</p>
-      </div>
-
-      <div class="space-y-2 border-b border-dashed border-slate-300 pb-4 mb-4 text-xs">
-        <div class="flex justify-between">
-          <span class="text-slate-400">SLIP NO:</span>
-          <span class="font-bold">${tx.id}</span>
-        </div>
-        <div class="flex justify-between">
-          <span class="text-slate-400">CLIENT:</span>
-          <span class="font-bold text-slate-950 uppercase">${tx.customerName}</span>
-        </div>
-        <div class="flex justify-between">
-          <span class="text-slate-400">DATE & TIME:</span>
-          <span>${txDateStr}</span>
-        </div>
-        <div class="flex justify-between">
-          <span class="text-slate-400">RECORDED BY:</span>
-          <span>${tx.recordedBy}</span>
-        </div>
-      </div>
-
-      <div class="space-y-3 mb-6">
-        <div class="text-xs font-black text-slate-900 border-b pb-1 mb-2 flex justify-between">
-          <span>DESCRIPTION</span>
-          <span>AMOUNT</span>
-        </div>
-        ${descHtml}
-      </div>
-
-      <div class="border-t border-dashed border-slate-300 pt-4 text-center text-[10px] text-slate-400">
-        <p>Thank you for doing business with Kathir!</p>
-        <p class="mt-1 font-sans">Continuous Ledger Sheet</p>
-      </div>
-    `;
-
-    downloadHtmlPrintable(`kathir_slip_${tx.id}.html`, `Kathir Slip - ${tx.customerName}`, htmlContent);
-    showToast('Printable HTML downloaded! Open it to print or save as PDF.', 'success');
+  // Download a single transaction slip as an automatic offline PDF
+  const handleDownloadSingleTxHTML = async (tx: Transaction) => {
+    showToast('Preparing PDF...', 'info');
+    try {
+      const cust = customers.find(c => c.id === tx.customerId) || null;
+      const { blob, fileName } = await generateSingleSlipPdf({
+        customer: cust,
+        transactions: [tx],
+      });
+      triggerBlobDownload(blob, fileName);
+      showToast(`Slip PDF downloaded: ${fileName}`, 'success');
+    } catch {
+      showToast('Failed to generate slip PDF.', 'error', {
+        label: 'Retry',
+        onClick: () => {
+          void handleDownloadSingleTxHTML(tx);
+        },
+      });
+    }
   };
 
   // Bulk Revert/Delete Selected Entries in Owner view
@@ -3849,22 +3943,24 @@ export default function App() {
     setEditingTransaction(null);
   };
 
-  // --- TOGGLE CREDIT / PAID STATUS (PERSISTED TO DATABASE) ---
+  // --- TOGGLE PAID / CREDIT STATUS (PERSISTED TO DATABASE, AMOUNTS/BALANCES UNCHANGED) ---
   const handleToggleTransactionCredit = (txId: string) => {
     const target = transactions.find(t => t.id === txId);
     if (!target) return;
 
-    const nextIsCredit = !target.isCredit;
+    const nextPaid = !isEntryPaid(target);
+    const nextIsCredit = !nextPaid;
     const nowISO = new Date().toISOString();
 
     const updatedTransactions = transactions.map(tx => {
       if (tx.id === txId) {
         return {
           ...tx,
+          paid: nextPaid,
           isCredit: nextIsCredit,
           updatedAt: nowISO,
           batchItems: tx.batchItems
-            ? tx.batchItems.map(item => ({ ...item, isCredit: nextIsCredit }))
+            ? tx.batchItems.map(item => ({ ...item, paid: nextPaid, isCredit: nextIsCredit }))
             : tx.batchItems
         };
       }
@@ -3874,15 +3970,15 @@ export default function App() {
     persist(customers, updatedTransactions, rates);
 
     addAuditLog(
-      nextIsCredit ? 'Mark Entry as Credit' : 'Clear Entry to Paid',
-      `${nextIsCredit ? 'Marked as CREDIT (unpaid)' : 'Cleared back to PAID'} entry #${txId.slice(-6).toUpperCase()} (₹${Math.abs(target.amount).toLocaleString()}) for ${target.customerName}`
+      nextPaid ? 'Mark Entry as Paid' : 'Set Entry as Credit',
+      `${nextPaid ? 'Marked as PAID' : 'Set as Credit'} entry #${txId.slice(-6).toUpperCase()} (₹${Math.abs(target.amount).toLocaleString()}) for ${target.customerName}`
     );
 
     showToast(
-      nextIsCredit
-        ? `Marked ₹${Math.abs(target.amount).toLocaleString()} entry as CREDIT (Unpaid)`
-        : `Cleared ₹${Math.abs(target.amount).toLocaleString()} entry back to PAID`,
-      nextIsCredit ? 'info' : 'success'
+      nextPaid
+        ? `Marked ₹${Math.abs(target.amount).toLocaleString()} entry as PAID`
+        : `Set ₹${Math.abs(target.amount).toLocaleString()} entry as Credit`,
+      nextPaid ? 'success' : 'info'
     );
   };
 
@@ -3911,11 +4007,11 @@ export default function App() {
       : getTodayLocalDateStr();
     const nowISO = new Date().toISOString();
 
-    const creditItems = items.filter(i => Boolean(i.isCredit));
-    const paidItems = items.filter(i => !i.isCredit);
+    const paidItems = items.filter(i => isEntryPaid(i));
+    const creditItems = items.filter(i => !isEntryPaid(i));
     const newTransactions: Transaction[] = [];
 
-    const buildBatchTx = (groupItems: BatchItem[], isCreditGroup: boolean, suffix: string): Transaction => {
+    const buildBatchTx = (groupItems: BatchItem[], isPaidGroup: boolean, suffix: string): Transaction => {
       const grpWeight = groupItems.reduce((sum, item) => sum + item.weight, 0);
       const grpAmount = groupItems.reduce((sum, item) => sum + (item.weight * (item.rate ?? 15)), 0);
       const effectiveRate = grpWeight > 0 ? Math.round((grpAmount / grpWeight) * 100) / 100 : (groupItems[0]?.rate ?? 15);
@@ -3936,16 +4032,17 @@ export default function App() {
         tag: tag,
         specification: specification.trim() || undefined,
         batchWeights: groupItems.map(i => i.weight).join(', '),
-        batchItems: groupItems,
-        isCredit: isCreditGroup
+        batchItems: groupItems.map(i => ({ ...i, paid: isPaidGroup, isCredit: !isPaidGroup })),
+        paid: isPaidGroup,
+        isCredit: !isPaidGroup
       };
     };
 
     if (creditItems.length > 0 && paidItems.length > 0) {
-      newTransactions.push(buildBatchTx(creditItems, true, '_c'));
-      newTransactions.push(buildBatchTx(paidItems, false, '_p'));
+      newTransactions.push(buildBatchTx(creditItems, false, '_c'));
+      newTransactions.push(buildBatchTx(paidItems, true, '_p'));
     } else {
-      newTransactions.push(buildBatchTx(items, creditItems.length > 0, ''));
+      newTransactions.push(buildBatchTx(items, paidItems.length > 0 && creditItems.length === 0, ''));
     }
 
     // Update Customer Balance
@@ -4920,15 +5017,52 @@ export default function App() {
                 initial={{ opacity: 0, y: -20 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -20 }}
-                className="fixed top-20 right-4 sm:right-6 z-50 max-w-sm"
+                className="fixed top-20 right-4 sm:right-6 z-[200] max-w-sm"
               >
-                <div className={`p-4 rounded-2xl shadow-xl border flex items-center gap-3 font-semibold text-xs ${
-                  toast.type === 'success' ? 'bg-emerald-50 border-emerald-200 text-emerald-800' :
-                  toast.type === 'error' ? 'bg-rose-50 border-rose-200 text-rose-800' :
-                  'bg-indigo-50 border-indigo-200 text-indigo-800'
+                <div className={`p-3.5 rounded-2xl shadow-2xl border flex items-center gap-3 font-semibold text-xs ${
+                  toast.type === 'success' ? 'bg-emerald-50 border-emerald-200 text-emerald-900' :
+                  toast.type === 'error' ? 'bg-rose-50 border-rose-200 text-rose-900' :
+                  'bg-indigo-50 border-indigo-200 text-indigo-900'
                 }`}>
                   <Info size={16} className="shrink-0 text-indigo-600" />
-                  <span>{toast.message}</span>
+                  <div className="flex-1 min-w-0">
+                    <span>{toast.message}</span>
+                    {toast.action && (
+                      <div className="mt-2 flex items-center gap-2">
+                        {toast.action.href ? (
+                          <a
+                            href={toast.action.href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={() => setToast(null)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] transition-colors"
+                          >
+                            {toast.action.label}
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const fn = toast.action?.onClick;
+                              setToast(null);
+                              fn?.();
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-[11px] transition-colors cursor-pointer"
+                          >
+                            {toast.action.label}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setToast(null)}
+                    className="p-1 rounded-lg opacity-60 hover:opacity-100 transition-opacity cursor-pointer"
+                    aria-label="Dismiss notification"
+                  >
+                    <X size={14} />
+                  </button>
                 </div>
               </motion.div>
             )}
@@ -5156,15 +5290,10 @@ export default function App() {
                     type="button"
                     onClick={() => setIsAdvancedBatchOpen(true)}
                     className="mb-2 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-[11px] font-black uppercase tracking-wider shadow-md transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
-                    title="Open Advanced Data Entry & Credit Manager"
+                    title="Open Advanced Data Entry"
                   >
                     <Layers size={13} />
                     <span>Advanced</span>
-                    {transactions.filter(t => t.type === 'cutting' && t.isCredit).length > 0 && (
-                      <span className="px-1.5 py-0.5 rounded-md bg-rose-500 text-white text-[9px] font-mono leading-none">
-                        {transactions.filter(t => t.type === 'cutting' && t.isCredit).length} CR
-                      </span>
-                    )}
                   </button>
                 </div>
 
@@ -5638,21 +5767,17 @@ export default function App() {
                                       const dStr = tx.date && /^\d{4}-\d{2}-\d{2}$/.test(tx.date)
                                         ? formatDateToDDMMYYYY(tx.date)
                                         : formatDateToDDMMYYYY(tx.createdAt);
+                                      const isTxPaid = isEntryPaid(tx);
                                       return (
                                         <tr
                                           key={tx.id}
-                                          className={tx.isCredit ? 'bg-rose-50/70 dark:bg-rose-950/25' : ''}
+                                          className={isTxPaid ? PAID_SURFACE_CLASS : ''}
                                         >
                                           <td className="py-2 px-2.5 font-bold text-slate-500">{idx + 1}</td>
                                           <td className="py-2 px-2.5 text-slate-700 dark:text-slate-300 whitespace-nowrap">
                                             <span>{dStr}</span>
                                             {tx.specification && (
                                               <span className="ml-1.5 text-[10px] text-slate-400">({tx.specification})</span>
-                                            )}
-                                            {tx.isCredit && (
-                                              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-600 text-white font-sans text-[8px] font-black uppercase">
-                                                CREDIT
-                                              </span>
                                             )}
                                           </td>
                                           <td className="py-2 px-2.5 text-right font-black text-slate-900 dark:text-white whitespace-nowrap">
@@ -5662,9 +5787,12 @@ export default function App() {
                                             Rs {tx.rate || 0}
                                           </td>
                                           <td className={`py-2 px-2.5 text-right font-black whitespace-nowrap ${
-                                            tx.isCredit ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'
+                                            isTxPaid ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100'
                                           }`}>
-                                            Rs {Math.round(tx.amount || 0).toLocaleString('en-IN')}
+                                            <span className="inline-flex items-center justify-end gap-1.5">
+                                              <span>Rs {Math.round(tx.amount || 0).toLocaleString('en-IN')}</span>
+                                              {isTxPaid && <span className={PAID_CHIP_CLASS}>PAID</span>}
+                                            </span>
                                           </td>
                                         </tr>
                                       );
@@ -5712,6 +5840,7 @@ export default function App() {
                       });
                     }}
                     onEditTransaction={(tx) => setEditingTransaction(tx)}
+                    showToast={showToast}
                   />
                 )}
 
@@ -7043,8 +7172,18 @@ export default function App() {
                   ) : (
                     filteredOwnerTx.map(tx => {
                       const dateObj = new Date(tx.createdAt);
+                      const isTxPaid = tx.type === 'cutting' && isEntryPaid(tx);
                       return (
-                        <div key={tx.id} className={`p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/5 transition-colors ${selectedOwnerTxIds.includes(tx.id) ? 'bg-indigo-50/10 dark:bg-indigo-950/20' : ''}`}>
+                        <div
+                          key={tx.id}
+                          className={`p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                            selectedOwnerTxIds.includes(tx.id)
+                              ? 'bg-indigo-50/10 dark:bg-indigo-950/20'
+                              : isTxPaid
+                                ? `${PAID_SURFACE_CLASS} hover:bg-emerald-100/70 dark:hover:bg-emerald-950/45`
+                                : 'hover:bg-slate-50/5'
+                          }`}
+                        >
                           <div className="flex items-start gap-3">
                             {/* Checkbox for Bulk Selection */}
                             <div className="flex items-center h-9 justify-center">
@@ -7087,8 +7226,9 @@ export default function App() {
 
                           <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pl-12 sm:pl-0">
                             <div className="text-right">
-                              <div className={`font-mono font-black text-sm ${tx.type === 'cutting' ? 'text-slate-800 dark:text-slate-200' : 'text-green-600'}`}>
-                                {tx.type === 'cutting' ? `₹${tx.amount.toLocaleString()}` : `-₹${Math.abs(tx.amount).toLocaleString()}`}
+                              <div className={`font-mono font-black text-sm inline-flex items-center justify-end gap-1.5 ${tx.type === 'cutting' ? 'text-slate-800 dark:text-slate-200' : 'text-green-600'}`}>
+                                <span>{tx.type === 'cutting' ? `₹${tx.amount.toLocaleString()}` : `-₹${Math.abs(tx.amount).toLocaleString()}`}</span>
+                                {isTxPaid && <span className={PAID_CHIP_CLASS}>PAID</span>}
                               </div>
                               <div className="text-[8px] text-slate-400 font-bold uppercase tracking-widest">Recorded By {tx.recordedBy}</div>
                             </div>
@@ -7115,14 +7255,14 @@ export default function App() {
                                 <Printer size={14} />
                               </button>
 
-                              {/* Download printable html button */}
+                              {/* Download slip PDF button */}
                               <button
                                 onClick={() => {
-                                  handleDownloadSingleTxHTML(tx);
+                                  void handleDownloadSingleTxHTML(tx);
                                   markTxAsPrinted(tx.id);
                                 }}
                                 className="p-1.5 text-slate-300 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
-                                title="Download Printable HTML"
+                                title="Download Slip PDF"
                               >
                                 <DownloadCloud size={14} />
                               </button>
@@ -7256,6 +7396,9 @@ export default function App() {
               isLinkUpgradeEnforced={isLinkUpgradeEnforced}
               upgradedLinkKey={upgradedLinkKey}
               onUpdateLinkUpgradeGuard={handleUpdateLinkUpgradeGuard}
+              assistantFabSettings={assistantFabSettings}
+              onUpdateAssistantFabSettings={handleUpdateAssistantFabSettings}
+              onResetAssistantFabPosition={handleResetAssistantFabPosition}
             />
           )}
 
@@ -7429,6 +7572,7 @@ export default function App() {
                 transactions: txs
               });
             }}
+            showToast={showToast}
           />
         )}
 
@@ -7917,6 +8061,9 @@ export default function App() {
                     ? `₹${activePrintTx.amount.toLocaleString('en-IN')}` 
                     : `-₹${Math.abs(activePrintTx.amount).toLocaleString('en-IN')}`
                   }
+                  {activePrintTx.type === 'cutting' && isEntryPaid(activePrintTx) && (
+                    <span className={`ml-1.5 ${PAID_CHIP_CLASS}`}>PAID</span>
+                  )}
                 </span>
               </div>
 
@@ -8001,6 +8148,9 @@ export default function App() {
                         ? `₹${tx.amount.toLocaleString('en-IN')}` 
                         : `-₹${Math.abs(tx.amount).toLocaleString('en-IN')}`
                       }
+                      {tx.type === 'cutting' && isEntryPaid(tx) && (
+                        <span className={`ml-1.5 ${PAID_CHIP_CLASS}`}>PAID</span>
+                      )}
                     </span>
                   </div>
 
@@ -8046,6 +8196,7 @@ export default function App() {
         customer={printPreviewState.customer}
         transactions={printPreviewState.transactions}
         onMarkAsPrinted={markTxAsPrinted}
+        showToast={showToast}
       />
 
       <RevokedSessionOverlay
@@ -8081,11 +8232,43 @@ export default function App() {
         onApplyBulkUpdate={handleApplyBulkCustomerUpdate}
       />
 
+      <FloatingAssistantButton
+        visible={
+          assistantFabSettings.visible &&
+          !isLoginModalOpen &&
+          !isCurrentSessionRevoked &&
+          !isOutdatedLinkLocked &&
+          !showPasscodeModal &&
+          !isVoiceEntryModalOpen &&
+          !isAdvancedBatchOpen &&
+          !isNewCustomerOpen &&
+          !isPaymentOpen &&
+          !isRatesOpen &&
+          !isSyncModalOpen &&
+          !isStatementOpen &&
+          !editingTransaction &&
+          !isRateSuggestionsModalOpen &&
+          !confirmState.isOpen &&
+          !printPreviewState.isOpen &&
+          !isBulkModalOpen &&
+          !isShortcutsModalOpen &&
+          (!currentUserAccount ||
+            (currentUserAccount.isActive &&
+              (currentUserAccount.role === 'Owner' ||
+                currentUserAccount.role === 'Manager' ||
+                currentUserAccount.role === 'Operator')))
+        }
+        settings={assistantFabSettings}
+        resetSignal={assistantFabResetSignal}
+        onOpen={() => setIsVoiceEntryModalOpen(true)}
+      />
+
       <VoiceEntryModal
         isOpen={isVoiceEntryModalOpen}
         onClose={() => setIsVoiceEntryModalOpen(false)}
         selectedCustomer={selectedCustomer}
         customers={customers}
+        transactions={transactions}
         rates={rates}
         activeRate={currentRate}
         formFabric={fabric}

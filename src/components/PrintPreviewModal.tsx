@@ -1,8 +1,16 @@
 import React, { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Printer, DownloadCloud, FileText, Settings, Eye, HelpCircle, ArrowRight, MessageSquare, Share2 } from 'lucide-react';
+import { X, Printer, DownloadCloud, FileText, Settings, Eye, ArrowRight, MessageSquare, Share2, Loader2, MoreVertical, AlertCircle, RotateCcw } from 'lucide-react';
 import { Customer, Transaction } from '../types';
 import WhatsAppShareModal from './WhatsAppShareModal';
+import { isBatchItemPaid, isEntryPaid, PAID_CHIP_CLASS, PAID_PRINT_CHIP_HTML, PAID_SURFACE_CLASS } from '../lib/paidStatus';
+import {
+  generateLedgerCardPdf,
+  generateSingleSlipPdf,
+  shareOrDownloadPdf,
+  triggerBlobDownload,
+  ShowToastFn,
+} from '../lib/pdfGenerator';
 
 interface PrintPreviewModalProps {
   isOpen: boolean;
@@ -11,6 +19,7 @@ interface PrintPreviewModalProps {
   customer?: Customer | null;
   transactions: Transaction[];
   onMarkAsPrinted?: (txId: string) => void;
+  showToast?: ShowToastFn;
 }
 
 export default function PrintPreviewModal({
@@ -19,7 +28,8 @@ export default function PrintPreviewModal({
   type,
   customer,
   transactions,
-  onMarkAsPrinted
+  onMarkAsPrinted,
+  showToast
 }: PrintPreviewModalProps) {
   // --- CUSTOMIZATION OPTIONS ---
   const [headerTitle, setHeaderTitle] = useState('KATHIR RIB CUTTING');
@@ -34,6 +44,9 @@ export default function PrintPreviewModal({
 
   const [activeTab, setActiveTab] = useState<'preview' | 'options'>('preview');
   const [isWhatsAppOpen, setIsWhatsAppOpen] = useState(false);
+  const [pdfBusy, setPdfBusy] = useState<null | 'download' | 'share'>(null);
+  const [pdfError, setPdfError] = useState<{ action: 'download' | 'share'; message: string } | null>(null);
+  const [showAdvancedMenu, setShowAdvancedMenu] = useState(false);
 
   // Pre-calculate totals for statements
   const stats = useMemo(() => {
@@ -86,8 +99,15 @@ export default function PrintPreviewModal({
     const txDateStr = new Date(tx.createdAt).toLocaleString('en-IN');
     const isCutting = tx.type === 'cutting';
 
+    const isTxPaid = isCutting && isEntryPaid(tx);
+
     return (
-      <div key={tx.id} className={`py-4 ${index > 0 ? 'border-t border-dashed border-slate-300 mt-4' : ''}`}>
+      <div
+        key={tx.id}
+        className={`py-4 ${index > 0 ? 'border-t border-dashed border-slate-300 mt-4' : ''} ${
+          isTxPaid ? `${PAID_SURFACE_CLASS} rounded-r-xl px-2.5` : ''
+        }`}
+      >
         <div className="flex justify-between text-xs font-mono mb-2">
           <span className="text-slate-500">SLIP NO :</span>
           <span className="font-bold text-slate-900">{tx.id}</span>
@@ -108,12 +128,13 @@ export default function PrintPreviewModal({
         )}
 
         <div className="space-y-2">
-          <div className="flex justify-between items-start">
+          <div className="flex justify-between items-start gap-2">
             <span className="font-bold text-slate-900 text-sm">
               {isCutting ? `${tx.fabricType} Cutting` : 'Ledger Payment Received'}
             </span>
-            <span className={`font-bold text-sm ${isCutting ? 'text-slate-950' : 'text-emerald-700'}`}>
-              {isCutting ? `₹${tx.amount.toLocaleString('en-IN')}` : `-₹${Math.abs(tx.amount).toLocaleString('en-IN')}`}
+            <span className={`font-bold text-sm inline-flex items-center gap-1.5 shrink-0 ${isCutting ? 'text-slate-950' : 'text-emerald-700'}`}>
+              <span>{isCutting ? `₹${tx.amount.toLocaleString('en-IN')}` : `-₹${Math.abs(tx.amount).toLocaleString('en-IN')}`}</span>
+              {isTxPaid && <span className={PAID_CHIP_CLASS}>PAID</span>}
             </span>
           </div>
 
@@ -179,7 +200,107 @@ export default function PrintPreviewModal({
     }, 100);
   };
 
+  const buildCurrentPdf = async () => {
+    const branding = {
+      headerTitle,
+      headerSubtitle,
+      headerPhones,
+      customFooter,
+      showSpecs,
+      showOperator,
+      showDateTime,
+      showActiveBanner,
+    };
+
+    if (type === 'statement') {
+      return generateLedgerCardPdf({
+        ...branding,
+        customer,
+        transactions,
+        style: printStyle,
+        documentKind: 'ledger',
+      });
+    }
+
+    return generateSingleSlipPdf({
+      ...branding,
+      customer,
+      transactions,
+    });
+  };
+
+  const handleDownloadPdf = async () => {
+    if (pdfBusy) return;
+    setPdfError(null);
+    setPdfBusy('download');
+    try {
+      const { blob, fileName } = await buildCurrentPdf();
+      triggerBlobDownload(blob, fileName);
+      transactions.forEach(tx => {
+        if (onMarkAsPrinted) onMarkAsPrinted(tx.id);
+      });
+      showToast?.(`PDF downloaded: ${fileName}`, 'success');
+    } catch (err: any) {
+      const msg = err?.message || 'Could not generate PDF.';
+      setPdfError({ action: 'download', message: msg });
+      showToast?.('Failed to generate PDF.', 'error', {
+        label: 'Retry',
+        onClick: () => {
+          void handleDownloadPdf();
+        },
+      });
+    } finally {
+      setPdfBusy(null);
+    }
+  };
+
+  const handleSharePdf = async () => {
+    if (pdfBusy) return;
+    setPdfError(null);
+    setPdfBusy('share');
+    try {
+      const { blob, fileName } = await buildCurrentPdf();
+      const clientName = customer?.name || transactions[0]?.customerName || 'Client';
+      const shareText =
+        type === 'statement'
+          ? `Ledger statement from Kathir Rib Cutting - ${clientName}`
+          : `Cutting slip from Kathir Rib Cutting - ${clientName}`;
+      const result = await shareOrDownloadPdf(blob, fileName, {
+        shareTitle: fileName,
+        shareText,
+        customerPhone: customer?.phone,
+      });
+      transactions.forEach(tx => {
+        if (onMarkAsPrinted) onMarkAsPrinted(tx.id);
+      });
+
+      if (result.mode === 'shared') {
+        showToast?.('PDF ready to share!', 'success');
+      } else if (result.mode === 'downloaded') {
+        showToast?.(
+          'PDF saved. Attach it in WhatsApp.',
+          'info',
+          result.whatsappUrl
+            ? { label: 'Open WhatsApp chat', href: result.whatsappUrl }
+            : undefined
+        );
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'Could not prepare PDF for sharing.';
+      setPdfError({ action: 'share', message: msg });
+      showToast?.('Failed to share PDF.', 'error', {
+        label: 'Retry',
+        onClick: () => {
+          void handleSharePdf();
+        },
+      });
+    } finally {
+      setPdfBusy(null);
+    }
+  };
+
   const handleDownloadHTMLFile = () => {
+    setShowAdvancedMenu(false);
     let htmlContent = '';
 
     if (printStyle === 'traditional') {
@@ -194,9 +315,14 @@ export default function PrintPreviewModal({
             const weightStr = item.weight ? item.weight.toFixed(1) : '0.0';
             const measurementStr = item.measurement || tx.specification || '-';
             const rateStr = item.rate || tx.rate || 0;
+            const isItemPaid = isBatchItemPaid(item, tx);
+            const cellStyle = isItemPaid
+              ? 'border: 2px solid #059669; border-left: 4px solid #059669; border-radius: 10px; background-color: #ecfdf5; padding: 6px; text-align: center; display: flex; flex-direction: column; justify-content: space-between; height: 95px; box-shadow: 0 1px 2px rgba(0,0,0,0.02); position: relative; box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact;'
+              : 'border: 2px solid #a3c1ad; border-radius: 10px; background-color: #ffffff; padding: 6px; text-align: center; display: flex; flex-direction: column; justify-content: space-between; height: 95px; box-shadow: 0 1px 2px rgba(0,0,0,0.02); position: relative; box-sizing: border-box;';
             return `
-              <div style="border: 2px solid #a3c1ad; border-radius: 10px; background-color: #ffffff; padding: 6px; text-align: center; display: flex; flex-direction: column; justify-content: space-between; height: 95px; box-shadow: 0 1px 2px rgba(0,0,0,0.02); position: relative; box-sizing: border-box;">
+              <div style="${cellStyle}">
                 <span style="position: absolute; top: 2px; left: 4px; font-size: 8px; color: #a3c1ad; font-family: monospace;">#${cellCount}</span>
+                ${isItemPaid ? '<span style="position: absolute; top: 2px; right: 3px; padding: 0 4px; border-radius: 3px; border: 1px solid #047857; background-color: #d1fae5; color: #065f46; font-family: sans-serif; font-size: 7px; font-weight: 900; letter-spacing: 0.05em; line-height: 1.3; -webkit-print-color-adjust: exact; print-color-adjust: exact;">PAID</span>' : ''}
                 <div style="font-size: 11px; font-weight: bold; color: #002a54;">${dateStr} <span style="font-size: 8px; opacity: 0.7;">(R${sidx + 1})</span></div>
                 <div style="border-top: 1px dashed #a3c1ad; margin: 2px 0;"></div>
                 <div style="font-size: 16px; font-weight: 950; color: #0f172a;">${weightStr}<span style="font-size: 9px; font-weight: 500;">kg</span></div>
@@ -210,9 +336,14 @@ export default function PrintPreviewModal({
           cellCount++;
           const weightStr = tx.weight ? tx.weight.toFixed(1) : '0.0';
           const measurementStr = tx.specification || '-';
+          const isTxPaid = isEntryPaid(tx);
+          const cellStyle = isTxPaid
+            ? 'border: 2px solid #059669; border-left: 4px solid #059669; border-radius: 10px; background-color: #ecfdf5; padding: 6px; text-align: center; display: flex; flex-direction: column; justify-content: space-between; height: 95px; box-shadow: 0 1px 2px rgba(0,0,0,0.02); position: relative; box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact;'
+            : 'border: 2px solid #a3c1ad; border-radius: 10px; background-color: #ffffff; padding: 6px; text-align: center; display: flex; flex-direction: column; justify-content: space-between; height: 95px; box-shadow: 0 1px 2px rgba(0,0,0,0.02); position: relative; box-sizing: border-box;';
           return `
-            <div style="border: 2px solid #a3c1ad; border-radius: 10px; background-color: #ffffff; padding: 6px; text-align: center; display: flex; flex-direction: column; justify-content: space-between; height: 95px; box-shadow: 0 1px 2px rgba(0,0,0,0.02); position: relative; box-sizing: border-box;">
+            <div style="${cellStyle}">
               <span style="position: absolute; top: 2px; left: 4px; font-size: 8px; color: #a3c1ad; font-family: monospace;">#${cellCount}</span>
+              ${isTxPaid ? '<span style="position: absolute; top: 2px; right: 3px; padding: 0 4px; border-radius: 3px; border: 1px solid #047857; background-color: #d1fae5; color: #065f46; font-family: sans-serif; font-size: 7px; font-weight: 900; letter-spacing: 0.05em; line-height: 1.3; -webkit-print-color-adjust: exact; print-color-adjust: exact;">PAID</span>' : ''}
               <div style="font-size: 11px; font-weight: bold; color: #002a54;">${dateStr}</div>
               <div style="border-top: 1px dashed #a3c1ad; margin: 2px 0;"></div>
               <div style="font-size: 16px; font-weight: 950; color: #0f172a;">${weightStr}<span style="font-size: 9px; font-weight: 500;">kg</span></div>
@@ -398,20 +529,26 @@ export default function PrintPreviewModal({
       `;
     } else {
       const isStatement = type === 'statement';
-      const txRows = transactions.map(tx => `
-        <tr style="border-bottom: 1px dashed #cbd5e1;">
-          <td style="padding: 8px 0; font-size: 11px; text-align: left;">
+      const txRows = transactions.map(tx => {
+        const isTxPaid = tx.type === 'cutting' && isEntryPaid(tx);
+        const rowStyle = isTxPaid
+          ? 'border-bottom: 1px dashed #cbd5e1; background-color: #ecfdf5; border-left: 4px solid #059669; -webkit-print-color-adjust: exact; print-color-adjust: exact;'
+          : 'border-bottom: 1px dashed #cbd5e1;';
+        return `
+        <tr style="${rowStyle}">
+          <td style="padding: 8px ${isTxPaid ? '6px' : '0'}; font-size: 11px; text-align: left;">
             <strong>${tx.type === 'cutting' ? `${tx.fabricType} Cutting` : 'Payment Recv.'}</strong>
             <div style="font-size: 9px; color: #64748b; margin-top: 2px;">
               ${tx.type === 'cutting' ? `${tx.weight?.toFixed(2)} kg @ ₹${tx.rate}/kg` : (tx.note || 'Cash/UPI')}
               &bull; ${new Date(tx.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}
             </div>
           </td>
-          <td style="text-align: right; font-weight: bold; font-size: 11px; padding: 8px 0; color: ${tx.type === 'cutting' ? '#0f172a' : '#15803d'}">
-            ${tx.type === 'cutting' ? `₹${tx.amount.toLocaleString('en-IN')}` : `-₹${Math.abs(tx.amount).toLocaleString('en-IN')}`}
+          <td style="text-align: right; font-weight: bold; font-size: 11px; padding: 8px ${isTxPaid ? '6px' : '0'}; white-space: nowrap; color: ${tx.type === 'cutting' ? '#0f172a' : '#15803d'}">
+            ${tx.type === 'cutting' ? `₹${tx.amount.toLocaleString('en-IN')}${isTxPaid ? PAID_PRINT_CHIP_HTML : ''}` : `-₹${Math.abs(tx.amount).toLocaleString('en-IN')}`}
           </td>
         </tr>
-      `).join('');
+      `;
+      }).join('');
 
       htmlContent = `
         <!DOCTYPE html>
@@ -710,15 +847,27 @@ export default function PrintPreviewModal({
                      </button>
                    </div>
                    
-                   {/* In-Toggle Download button */}
-                   <button
-                     type="button"
-                     onClick={handleDownloadHTMLFile}
-                     className="w-full py-2 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 dark:hover:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 text-[10px] font-black uppercase tracking-widest rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer border border-indigo-200/10"
-                   >
-                     <DownloadCloud size={12} className="animate-pulse" />
-                     <span>Download {printStyle === 'traditional' ? 'Traditional Card' : 'Modern POS'} HTML</span>
-                   </button>
+                   {/* Quick PDF Download & Share right under Template Switcher */}
+                   <div className="flex gap-2">
+                     <button
+                       type="button"
+                       disabled={pdfBusy !== null}
+                       onClick={() => void handleDownloadPdf()}
+                       className="flex-1 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-[10px] font-black uppercase tracking-widest rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                     >
+                       {pdfBusy === 'download' ? <Loader2 size={12} className="animate-spin" /> : <DownloadCloud size={12} />}
+                       <span>{pdfBusy === 'download' ? 'Preparing PDF...' : 'Download PDF'}</span>
+                     </button>
+                     <button
+                       type="button"
+                       disabled={pdfBusy !== null}
+                       onClick={() => void handleSharePdf()}
+                       className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-[10px] font-black uppercase tracking-widest rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                     >
+                       {pdfBusy === 'share' ? <Loader2 size={12} className="animate-spin" /> : <Share2 size={12} />}
+                       <span>{pdfBusy === 'share' ? 'Preparing PDF...' : 'Share PDF'}</span>
+                     </button>
+                   </div>
                  </div>
 
                 {/* Tab select for controls */}
@@ -749,23 +898,19 @@ export default function PrintPreviewModal({
                   <div className="space-y-4 animate-fade-in">
                     <div className="bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-100 dark:border-emerald-950/50 p-4 rounded-2xl">
                       <h4 className="text-xs font-black uppercase tracking-wider text-emerald-950 dark:text-emerald-300 flex items-center gap-1.5">
-                        <Printer size={13} /> Native PDF Exporting Tip
+                        <FileText size={13} /> Automatic Offline PDF Ready
                       </h4>
                       <p className="text-[11px] text-emerald-800 dark:text-emerald-400 mt-1.5 leading-relaxed font-sans font-medium">
-                        This system utilizes your device's native browser high-fidelity print engine. To export a crisp vector PDF:
+                        Generates an A4 portrait PDF offline that opens cleanly on every phone, computer, and WhatsApp preview.
                       </p>
                       <div className="text-[11px] font-sans font-bold text-emerald-950 dark:text-emerald-200 mt-2 space-y-1">
                         <div className="flex items-center gap-2">
                           <ArrowRight size={10} className="text-emerald-500" />
-                          <span>1. Click the <strong>"Print / Save as PDF"</strong> button below.</span>
+                          <span>Tap <strong>"Download PDF"</strong> to save the ledger card automatically.</span>
                         </div>
                         <div className="flex items-center gap-2">
                           <ArrowRight size={10} className="text-emerald-500" />
-                          <span>2. In the printer destination, select <strong>"Save as PDF"</strong>.</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <ArrowRight size={10} className="text-emerald-500" />
-                          <span>3. Customize layout to Portrait, and save the file!</span>
+                          <span>Tap <strong>"Share PDF"</strong> to send directly to WhatsApp.</span>
                         </div>
                       </div>
                     </div>
@@ -856,31 +1001,87 @@ export default function PrintPreviewModal({
                 )}
               </div>
 
-              {/* PDF, WhatsApp & Download Buttons */}
-              <div className="space-y-3 mt-6">
-                <button
-                  type="button"
-                  onClick={() => setIsWhatsAppOpen(true)}
-                  className="w-full py-4 text-white text-xs font-black uppercase tracking-widest rounded-2xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-emerald-600/20 border-b-4 border-emerald-800"
-                >
-                  <MessageSquare size={16} /> Share via WhatsApp
-                </button>
+              {/* PDF, Share & Secondary Action Buttons */}
+              <div className="space-y-2.5 mt-6">
+                {pdfError && (
+                  <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 flex items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-300">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <AlertCircle size={15} className="shrink-0" />
+                      <span className="font-semibold truncate">{pdfError.message}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void (pdfError.action === 'share' ? handleSharePdf() : handleDownloadPdf())}
+                      className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold text-[11px] flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      <RotateCcw size={11} /> Retry
+                    </button>
+                  </div>
+                )}
 
-                <button
-                  type="button"
-                  onClick={handlePrintAction}
-                  className="w-full py-3.5 text-white text-xs font-black uppercase tracking-widest rounded-2xl bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md shadow-indigo-600/10"
-                >
-                  <Printer size={14} /> Print / Save as PDF
-                </button>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    disabled={pdfBusy !== null}
+                    onClick={() => void handleDownloadPdf()}
+                    className="py-3.5 px-3 text-white text-xs font-black uppercase tracking-wider rounded-2xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 active:scale-[0.99] transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-lg shadow-indigo-600/20 border-b-4 border-indigo-800"
+                  >
+                    {pdfBusy === 'download' ? <Loader2 size={15} className="animate-spin" /> : <DownloadCloud size={15} />}
+                    <span>{pdfBusy === 'download' ? 'Preparing PDF...' : 'Download PDF'}</span>
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={handleDownloadHTMLFile}
-                  className="w-full py-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-black uppercase tracking-widest rounded-2xl transition-all flex items-center justify-center gap-2 cursor-pointer border border-slate-200/15"
-                >
-                  <DownloadCloud size={14} /> Download Receipt HTML
-                </button>
+                  <button
+                    type="button"
+                    disabled={pdfBusy !== null}
+                    onClick={() => void handleSharePdf()}
+                    className="py-3.5 px-3 text-white text-xs font-black uppercase tracking-wider rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 active:scale-[0.99] transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-lg shadow-emerald-600/20 border-b-4 border-emerald-800"
+                  >
+                    {pdfBusy === 'share' ? <Loader2 size={15} className="animate-spin" /> : <Share2 size={15} />}
+                    <span>{pdfBusy === 'share' ? 'Preparing PDF...' : 'Share PDF'}</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2 relative">
+                  <button
+                    type="button"
+                    onClick={() => setIsWhatsAppOpen(true)}
+                    className="flex-1 py-2.5 px-3 bg-emerald-50 dark:bg-emerald-950/30 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 text-[11px] font-black uppercase tracking-wider rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer border border-emerald-200/70 dark:border-emerald-800/60"
+                  >
+                    <MessageSquare size={13} /> WhatsApp Text
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handlePrintAction}
+                    className="flex-1 py-2.5 px-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-black uppercase tracking-wider rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer border border-slate-200 dark:border-slate-700"
+                  >
+                    <Printer size={13} /> Print
+                  </button>
+
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setShowAdvancedMenu((v) => !v)}
+                      className="p-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-xl transition-all cursor-pointer border border-slate-200 dark:border-slate-700"
+                      title="More export options"
+                      aria-label="More export options"
+                    >
+                      <MoreVertical size={15} />
+                    </button>
+                    {showAdvancedMenu && (
+                      <div className="absolute right-0 bottom-12 w-48 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl py-1.5 z-20">
+                        <button
+                          type="button"
+                          onClick={handleDownloadHTMLFile}
+                          className="w-full px-3.5 py-2 text-left text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                        >
+                          <FileText size={13} className="text-slate-400" />
+                          <span>HTML (advanced)</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -965,12 +1166,22 @@ export default function PrintPreviewModal({
                                 const itemIndex = visualIndex;
                                 const weightStr = item.weight ? item.weight.toFixed(1) : '0.0';
                                 const measurementStr = item.measurement || tx.specification || '-';
+                                const isItemPaid = isBatchItemPaid(item, tx);
                                 return (
                                   <div 
                                     key={`${tx.id}-${item.id || sidx}`} 
-                                    className="border-2 border-[#A3C1AD] rounded-xl bg-white p-2 text-center flex flex-col justify-between h-24 shadow-sm relative overflow-hidden"
+                                    className={`border-2 rounded-xl p-2 text-center flex flex-col justify-between h-24 shadow-sm relative overflow-hidden ${
+                                      isItemPaid
+                                        ? 'border-emerald-600 border-l-4 border-l-emerald-600 bg-emerald-50/90'
+                                        : 'border-[#A3C1AD] bg-white'
+                                    }`}
                                   >
                                     <span className="absolute top-0.5 left-1 text-[8px] opacity-45 font-mono">#{itemIndex}</span>
+                                    {isItemPaid && (
+                                      <span className="absolute top-0.5 right-1 px-1 py-0.2 rounded border border-emerald-700 bg-emerald-100 text-emerald-900 font-sans text-[7px] font-black uppercase tracking-wider leading-tight">
+                                        PAID
+                                      </span>
+                                    )}
                                     <div className="text-xs font-bold tracking-wide">{dateStr} <span className="text-[8px] opacity-65">(R{sidx + 1})</span></div>
                                     <div className="border-t border-dashed border-[#A3C1AD] my-0.5"></div>
                                     <div className="text-lg font-black text-blue-900 tracking-tight leading-none">{weightStr}<span className="text-[10px] font-medium">kg</span></div>
@@ -986,12 +1197,22 @@ export default function PrintPreviewModal({
                             const itemIndex = visualIndex;
                             const weightStr = tx.weight ? tx.weight.toFixed(1) : '0.0';
                             const measurementStr = tx.specification || '-';
+                            const isTxPaid = isEntryPaid(tx);
                             return (
                               <div 
                                 key={tx.id} 
-                                className="border-2 border-[#A3C1AD] rounded-xl bg-white p-2 text-center flex flex-col justify-between h-24 shadow-sm relative overflow-hidden"
+                                className={`border-2 rounded-xl p-2 text-center flex flex-col justify-between h-24 shadow-sm relative overflow-hidden ${
+                                  isTxPaid
+                                    ? 'border-emerald-600 border-l-4 border-l-emerald-600 bg-emerald-50/90'
+                                    : 'border-[#A3C1AD] bg-white'
+                                }`}
                               >
                                 <span className="absolute top-0.5 left-1 text-[8px] opacity-45 font-mono">#{itemIndex}</span>
+                                {isTxPaid && (
+                                  <span className="absolute top-0.5 right-1 px-1 py-0.2 rounded border border-emerald-700 bg-emerald-100 text-emerald-900 font-sans text-[7px] font-black uppercase tracking-wider leading-tight">
+                                    PAID
+                                  </span>
+                                )}
                                 <div className="text-xs font-bold tracking-wide">{dateStr}</div>
                                 <div className="border-t border-dashed border-[#A3C1AD] my-1"></div>
                                 <div className="text-lg font-black text-blue-900 tracking-tight leading-none">{weightStr}<span className="text-[10px] font-medium">kg</span></div>
@@ -1103,8 +1324,14 @@ export default function PrintPreviewModal({
                           <div className="space-y-2 max-h-[300px] overflow-y-auto pr-1">
                             {transactions.map(tx => {
                               const date = new Date(tx.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+                              const isTxPaid = tx.type === 'cutting' && isEntryPaid(tx);
                               return (
-                                <div key={tx.id} className="flex justify-between items-start text-xs border-b border-dotted border-slate-100 pb-1.5">
+                                <div
+                                  key={tx.id}
+                                  className={`flex justify-between items-start gap-2 text-xs border-b border-dotted border-slate-100 pb-1.5 ${
+                                    isTxPaid ? `${PAID_SURFACE_CLASS} rounded-r-lg px-2 py-1` : ''
+                                  }`}
+                                >
                                   <div>
                                     <span className="font-bold text-slate-900 block">
                                       {tx.type === 'cutting' ? `${tx.fabricType} Cutting` : 'Payment Received'}
@@ -1114,8 +1341,9 @@ export default function PrintPreviewModal({
                                       {' '}• {date}
                                     </span>
                                   </div>
-                                  <span className={`font-bold ${tx.type === 'cutting' ? 'text-slate-900' : 'text-emerald-700'}`}>
-                                    {tx.type === 'cutting' ? `₹${tx.amount.toLocaleString()}` : `-₹${Math.abs(tx.amount).toLocaleString()}`}
+                                  <span className={`font-bold inline-flex items-center gap-1.5 shrink-0 ${tx.type === 'cutting' ? 'text-slate-900' : 'text-emerald-700'}`}>
+                                    <span>{tx.type === 'cutting' ? `₹${tx.amount.toLocaleString()}` : `-₹${Math.abs(tx.amount).toLocaleString()}`}</span>
+                                    {isTxPaid && <span className={PAID_CHIP_CLASS}>PAID</span>}
                                   </span>
                                 </div>
                               );

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Send, Copy, Check, MessageSquare, Phone, Sparkles, Building2, UserCheck, ShieldCheck, Share2 } from 'lucide-react';
 import { Customer, Transaction } from '../types';
+import { isBatchItemPaid, isEntryPaid } from '../lib/paidStatus';
 
 interface WhatsAppShareModalProps {
   isOpen: boolean;
@@ -106,7 +107,8 @@ export default function WhatsAppShareModal({
         lines.push(`✂️ *Recent Cutting Entries:*`);
         cuttingTxs.slice(-5).reverse().forEach(tx => {
           const txDate = new Date(tx.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
-          lines.push(`- ${txDate}: ${tx.fabricType || 'Rib'} | ${tx.weight?.toFixed(1)}kg @ ₹${tx.rate} = ₹${tx.amount.toLocaleString('en-IN')}`);
+          const paidTag = isEntryPaid(tx) ? ' [PAID]' : '';
+          lines.push(`- ${txDate}: ${tx.fabricType || 'Rib'} | ${tx.weight?.toFixed(1)}kg @ ₹${tx.rate} = ₹${tx.amount.toLocaleString('en-IN')}${paidTag}`);
         });
       }
     } else {
@@ -121,17 +123,19 @@ export default function WhatsAppShareModal({
           } else {
             lines.push(`• *Slip No:* ${tx.id}`);
           }
+          const paidTag = tx.type === 'cutting' && isEntryPaid(tx) ? ' [PAID]' : '';
           lines.push(`• *Fabric Type:* ${tx.fabricType || 'Rib Cutting'}`);
           lines.push(`• *Total Weight:* ${tx.weight?.toFixed(2) || '0.00'} kg`);
           lines.push(`• *Price Rate:* ₹${tx.rate || 0}/kg`);
-          lines.push(`• *Total Charge:* ₹${tx.amount.toLocaleString('en-IN')}`);
+          lines.push(`• *Total Charge:* ₹${tx.amount.toLocaleString('en-IN')}${paidTag}`);
           if (tx.specification) lines.push(`• *Spec / Lot:* ${tx.specification}`);
           if (tx.tag) lines.push(`• *Priority:* ${tx.tag}`);
 
           if (tx.batchItems && tx.batchItems.length > 0) {
             lines.push(`\n📦 *Roll Breakdown (${tx.batchItems.length} rolls):*`);
             tx.batchItems.forEach((bItem, bIdx) => {
-              lines.push(`  Roll #${bIdx + 1}: ${bItem.weight.toFixed(1)} kg ${bItem.measurement ? `(${bItem.measurement})` : ''} @ ₹${bItem.rate || tx.rate}`);
+              const itemPaidTag = isBatchItemPaid(bItem, tx) ? ' [PAID]' : '';
+              lines.push(`  Roll #${bIdx + 1}: ${bItem.weight.toFixed(1)} kg ${bItem.measurement ? `(${bItem.measurement})` : ''} @ ₹${bItem.rate || tx.rate}${itemPaidTag}`);
             });
           } else if (tx.batchWeights) {
             lines.push(`• *Roll Weights:* ${tx.batchWeights}`);

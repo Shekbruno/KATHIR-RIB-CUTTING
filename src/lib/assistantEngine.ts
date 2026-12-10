@@ -1,5 +1,4 @@
-import { Customer } from '../types';
-import { calculateMeasurementRate } from './pricingRules';
+import { Customer, Transaction } from '../types';
 import { extractDateFromSpokenText } from './dateParser';
 
 export type AssistantField = 'customer' | 'weight' | 'measurement' | 'rate' | 'confirm';
@@ -404,70 +403,152 @@ export function matchCustomerInText(
   return best ? best.match : null;
 }
 
-// --- RATE DEFAULT RESOLUTION ---
+// --- VOICE DEFAULT RATE SETTING & CUSTOMER USUAL RATE RESOLUTION ---
 
+export const VOICE_DEFAULT_RATE_KEY = 'voice_default_rate';
+
+export function getVoiceDefaultRate(): number {
+  try {
+    const raw = localStorage.getItem(VOICE_DEFAULT_RATE_KEY);
+    if (raw !== null) {
+      const parsed = parseFloat(raw);
+      if (!isNaN(parsed) && parsed > 0) return parsed;
+    } else {
+      localStorage.setItem(VOICE_DEFAULT_RATE_KEY, '18');
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 18;
+}
+
+export function setVoiceDefaultRate(rate: number): number {
+  const valid = !isNaN(rate) && rate > 0 ? rate : 18;
+  try {
+    localStorage.setItem(VOICE_DEFAULT_RATE_KEY, String(valid));
+  } catch {
+    // ignore storage errors
+  }
+  return valid;
+}
+
+function getTxRecencyMs(tx: Transaction): number {
+  if (tx.createdAt) {
+    const t = new Date(tx.createdAt).getTime();
+    if (!isNaN(t)) return t;
+  }
+  if (tx.date && /^\d{4}-\d{2}-\d{2}$/.test(tx.date)) {
+    const t = new Date(tx.date + 'T12:00:00').getTime();
+    if (!isNaN(t)) return t;
+  }
+  if (tx.updatedAt) {
+    const t = new Date(tx.updatedAt).getTime();
+    if (!isNaN(t)) return t;
+  }
+  return 0;
+}
+
+/**
+ * Resolves the active voice entry rate in strict priority order:
+ * 0. Explicit spoken rate override for this entry only (from explicit rate word like "rate 20")
+ * a. Most frequently used rate in this customer's last 20 cutting entries (ties broken by most recent)
+ * b. Customer's own custom rate if set (when no past cutting entries exist)
+ * c. Stored voice_default_rate setting (default 18)
+ * Fabric default rates are intentionally ignored in voice mode.
+ */
 export function resolveAssistantRate(
   customer: Customer | null,
-  fabricType: string,
-  measurement: string,
-  spokenRateOverride: number | null,
-  rates: Record<string, number>,
-  activeRate: number
+  transactions: Transaction[],
+  spokenRateOverride: number | null
 ): ResolvedRate {
   if (spokenRateOverride !== null && spokenRateOverride > 0) {
     return {
       rate: spokenRateOverride,
       isDefault: false,
-      sourceLabel: 'Custom rate'
+      sourceLabel: 'custom'
     };
   }
 
-  const effectiveFabric = fabricType || 'Fine Fabric';
-  const fabricLower = effectiveFabric.toLowerCase();
+  if (customer) {
+    // a. Most frequently used rate in customer's last 20 cutting entries (tie -> most recent)
+    const recentCutting = (transactions || [])
+      .filter(
+        t =>
+          t.customerId === customer.id &&
+          t.type === 'cutting' &&
+          typeof t.rate === 'number' &&
+          t.rate > 0
+      )
+      .sort((a, b) => getTxRecencyMs(b) - getTxRecencyMs(a))
+      .slice(0, 20);
 
-  // 1. Customer's custom rate for this fabric (exact or case-insensitive)
-  if (customer?.customRates) {
-    const direct = customer.customRates[effectiveFabric];
-    if (typeof direct === 'number' && direct > 0) {
-      return { rate: direct, isDefault: true, sourceLabel: 'Client default' };
-    }
-    for (const [k, v] of Object.entries(customer.customRates)) {
-      if (typeof v === 'number' && v > 0) {
-        const kLow = k.toLowerCase();
-        if (
-          kLow === fabricLower ||
-          (fabricLower.includes('poly') && kLow.includes('poly')) ||
-          (!fabricLower.includes('poly') && (kLow.includes('fine') || kLow.includes('rib')))
-        ) {
-          return { rate: v, isDefault: true, sourceLabel: 'Client default' };
+    if (recentCutting.length > 0) {
+      const freqMap = new Map<number, { count: number; mostRecentMs: number; firstIdx: number }>();
+
+      recentCutting.forEach((tx, idx) => {
+        const r = Number(tx.rate);
+        const recency = getTxRecencyMs(tx);
+        const existing = freqMap.get(r);
+        if (!existing) {
+          freqMap.set(r, { count: 1, mostRecentMs: recency, firstIdx: idx });
+        } else {
+          existing.count += 1;
+          if (recency > existing.mostRecentMs) {
+            existing.mostRecentMs = recency;
+          }
         }
+      });
+
+      let bestRate = Number(recentCutting[0].rate);
+      let bestCount = -1;
+      let bestRecent = -1;
+      let bestIdx = Number.MAX_SAFE_INTEGER;
+
+      for (const [rateVal, stat] of freqMap.entries()) {
+        if (
+          stat.count > bestCount ||
+          (stat.count === bestCount && stat.mostRecentMs > bestRecent) ||
+          (stat.count === bestCount && stat.mostRecentMs === bestRecent && stat.firstIdx < bestIdx)
+        ) {
+          bestRate = rateVal;
+          bestCount = stat.count;
+          bestRecent = stat.mostRecentMs;
+          bestIdx = stat.firstIdx;
+        }
+      }
+
+      return {
+        rate: bestRate,
+        isDefault: true,
+        sourceLabel: 'usual'
+      };
+    }
+
+    // b. If no past cutting entries, use customer's own custom rate if one is set
+    if (customer.customRates) {
+      const entries = Object.values(customer.customRates).filter(
+        (v): v is number => typeof v === 'number' && v > 0
+      );
+      if (entries.length > 0) {
+        return {
+          rate: entries[0],
+          isDefault: true,
+          sourceLabel: 'usual'
+        };
       }
     }
   }
 
-  // 2. Auto-pricing rule by measurement & fabric (e.g., 3.2 Fine -> ₹15/kg, 2.8 Fine -> ₹18/kg, 3.2 Poly -> ₹17/kg)
-  if (measurement && measurement.trim()) {
-    const auto = calculateMeasurementRate(measurement, effectiveFabric);
-    if (auto && auto.rate > 0) {
-      return { rate: auto.rate, isDefault: true, sourceLabel: 'Default' };
-    }
-  }
-
-  // 3. Fabric default rate from rates table (if explicitly matching fabric key and > 0)
-  if (rates && typeof rates[effectiveFabric] === 'number' && rates[effectiveFabric] > 0) {
-    return { rate: rates[effectiveFabric], isDefault: true, sourceLabel: 'Fabric default' };
-  }
-
-  // 4. Active rate or standard default (15 for Fine, 17 for Polyester)
-  if (activeRate > 0) {
-    return { rate: activeRate, isDefault: true, sourceLabel: 'Default' };
-  }
-
+  // c. Fallback to voice_default_rate setting (default 18)
   return {
-    rate: fabricLower.includes('poly') ? 17 : 15,
+    rate: getVoiceDefaultRate(),
     isDefault: true,
-    sourceLabel: 'Default'
+    sourceLabel: 'usual'
   };
+}
+
+export function hasExplicitRateWord(text: string): boolean {
+  return /(?:₹|\b(?:rate|price|rs\.?|rupees?|rupee|per\s*kg)\b|\/kg|(?:^|\s)(?:ரேட்|விலை|ரூபாய்)(?=$|[\s.,!?;:\d]))/i.test(text);
 }
 
 // --- LOCAL DETERMINISTIC VOICE TURN PARSER ---
@@ -519,12 +600,12 @@ export function parseAssistantTurnLocal(
 
   let extractedAnything = false;
 
-  // 2. Credit / Paid status
-  if (/\b(credit|unpaid|pending|due|udhaar)\b|கடன்|பாக்கி/i.test(trimmed)) {
-    result.isCredit = true;
-    extractedAnything = true;
-  } else if (/\b(paid|cash\s*paid|settled)\b|பணம்\s*கொடுத்தாச்சு|கட்டிவிட்டார்/i.test(trimmed)) {
+  // 2. Credit / Paid status (Default is Credit; only explicit paid/cash/பணம்/காசு switches to Paid)
+  if (/(?:\b(?:paid|cash|cash\s*paid|settled)\b|(?:^|\s)(?:பணம்|காசு|கட்டிவிட்டார்)(?=$|[\s.,!?;:]))/i.test(trimmed)) {
     result.isCredit = false;
+    extractedAnything = true;
+  } else if (/(?:\b(?:credit|unpaid|pending|due|udhaar)\b|(?:^|\s)(?:கடன்|பாக்கி)(?=$|[\s.,!?;:]))/i.test(trimmed)) {
+    result.isCredit = true;
     extractedAnything = true;
   }
 
@@ -631,14 +712,14 @@ export function parseAssistantTurnLocal(
     }
   }
 
-  // 8. Assign unitless numbers
+  // 8. Assign unitless (bare) numbers — ONLY to weight and measurement!
+  // A bare number MUST NEVER change the rate; rate changes ONLY via explicit rate words ("rate 20", "ரேட் 20", "20 rupees").
   if (unitlessTokens.length > 0) {
-    // Rule: If the assistant just asked for a field and the user says ONLY a single number, assign to that field
     const isSingleNumberAnswer =
       unitlessTokens.length === 1 &&
       numberTokens.length === 1 &&
       !customerMatch &&
-      (askedField === 'weight' || askedField === 'measurement' || askedField === 'rate');
+      (askedField === 'weight' || askedField === 'measurement');
 
     if (isSingleNumberAnswer) {
       const tok = unitlessTokens[0];
@@ -646,15 +727,9 @@ export function parseAssistantTurnLocal(
         result.weight = tok.value;
       } else if (askedField === 'measurement') {
         result.measurement = tok.rawValue;
-      } else if (askedField === 'rate') {
-        result.rate = tok.value;
       }
       extractedAnything = true;
     } else {
-      // Positional order: weight -> measurement -> rate
-      // If a customer was named or a fresh weight + extra numbers were spoken together
-      // (e.g. "Murugan 10 kilo 3.2" or "10 கிலோ 3.2 18"), assign the remaining unitless
-      // numbers in fresh positional order (weight -> measurement -> rate).
       const isFreshTuple = Boolean(
         customerMatch ||
         (result.weight !== undefined && unitlessTokens.length >= 1) ||
@@ -663,12 +738,10 @@ export function parseAssistantTurnLocal(
 
       const hasWeightNow = result.weight !== undefined || (!isFreshTuple && currentDraft.weight !== null);
       const hasMeasNow = result.measurement !== undefined || (!isFreshTuple && Boolean(currentDraft.measurement));
-      const hasRateNow = result.rate !== undefined || (!isFreshTuple && currentDraft.spokenRateOverride !== null);
 
-      const queue: Array<'weight' | 'measurement' | 'rate'> = [];
+      const queue: Array<'weight' | 'measurement'> = [];
       if (!hasWeightNow) queue.push('weight');
       if (!hasMeasNow) queue.push('measurement');
-      if (!hasRateNow) queue.push('rate');
 
       for (let i = 0; i < unitlessTokens.length && i < queue.length; i++) {
         const target = queue[i];
@@ -678,9 +751,6 @@ export function parseAssistantTurnLocal(
           extractedAnything = true;
         } else if (target === 'measurement') {
           result.measurement = tok.rawValue;
-          extractedAnything = true;
-        } else if (target === 'rate') {
-          result.rate = tok.value;
           extractedAnything = true;
         }
       }
@@ -740,10 +810,16 @@ export function buildShortReply(
 
   if (nextField === 'confirm') {
     const total = Math.round((draft.weight || 0) * resolvedRate.rate);
-    const creditNote = draft.isCredit ? (isTa ? ', கடன்' : ', credit') : '';
+    const paymentModeWord = draft.isCredit
+      ? isTa
+        ? 'கடன்'
+        : 'credit'
+      : isTa
+        ? 'பணம்'
+        : 'paid';
     const replyText = isTa
-      ? `${draft.customerName}, ${formatNumSpeech(draft.weight || 0)} கிலோ, அளவு ${draft.measurement.trim()}, ரேட் ${formatNumSpeech(resolvedRate.rate)}, மொத்தம் ${total} ரூபாய்${creditNote}. சேவ் பண்ணவா?`
-      : `${draft.customerName}, ${formatNumSpeech(draft.weight || 0)} kilo, size ${draft.measurement.trim()}, rate ${formatNumSpeech(resolvedRate.rate)}, total ${total} rupees${creditNote}. Save?`;
+      ? `${draft.customerName}, ${formatNumSpeech(draft.weight || 0)} கிலோ, அளவு ${draft.measurement.trim()}, ரேட் ${formatNumSpeech(resolvedRate.rate)}, மொத்தம் ${total} ரூபாய், ${paymentModeWord}. சேவ் பண்ணவா?`
+      : `${draft.customerName}, ${formatNumSpeech(draft.weight || 0)} kilo, size ${draft.measurement.trim()}, rate ${formatNumSpeech(resolvedRate.rate)}, total ${total} rupees, ${paymentModeWord}. Save?`;
     return { nextField, replyText };
   }
 

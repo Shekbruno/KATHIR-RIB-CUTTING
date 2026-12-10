@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { Settings, Save, Sun, Moon, Palette, Database, UploadCloud, DownloadCloud, Edit, AlertCircle, Lock, Unlock, ShieldAlert, KeyRound, X, Trash2, Plus, Globe, RefreshCw, Sparkles, Scale, Smartphone, UserX, ShieldCheck, UserCheck, Users, Key, Tags, TrendingDown, TrendingUp } from 'lucide-react';
+import { Settings, Save, Sun, Moon, Palette, Database, UploadCloud, DownloadCloud, Edit, AlertCircle, Lock, Unlock, ShieldAlert, KeyRound, X, Trash2, Plus, Globe, RefreshCw, Sparkles, Scale, Smartphone, UserX, ShieldCheck, UserCheck, Users, Key, Tags, TrendingDown, TrendingUp, Mic, RotateCcw } from 'lucide-react';
 import QuickConfirmModal from './QuickConfirmModal';
 import { FabricRates, ActiveSession, SessionGuardConfig, UserAccount } from '../types';
 import { PaletteName, ThemeStyles, PALETTES } from '../lib/theme';
+import { AssistantFabSettings, DEFAULT_ASSISTANT_FAB_SETTINGS } from './FloatingAssistantButton';
 
 interface SystemHubTabProps {
   rates: FabricRates;
@@ -67,6 +68,11 @@ interface SystemHubTabProps {
   isLinkUpgradeEnforced?: boolean;
   upgradedLinkKey?: string;
   onUpdateLinkUpgradeGuard?: (enforced: boolean, key: string) => void;
+
+  // Floating Assistant Button Settings Props
+  assistantFabSettings?: AssistantFabSettings;
+  onUpdateAssistantFabSettings?: (next: AssistantFabSettings) => void;
+  onResetAssistantFabPosition?: () => void;
 }
 
 export default function SystemHubTab({
@@ -131,7 +137,12 @@ export default function SystemHubTab({
   // Upgraded Link & Version Enforcement Props
   isLinkUpgradeEnforced = true,
   upgradedLinkKey = 'v2',
-  onUpdateLinkUpgradeGuard
+  onUpdateLinkUpgradeGuard,
+
+  // Floating Assistant Button Settings Props
+  assistantFabSettings = DEFAULT_ASSISTANT_FAB_SETTINGS,
+  onUpdateAssistantFabSettings,
+  onResetAssistantFabPosition
 }: SystemHubTabProps) {
   const [localRates, setLocalRates] = useState<FabricRates>({ ...rates });
   const [editingRates, setEditingRates] = useState(false);
@@ -221,7 +232,7 @@ export default function SystemHubTab({
   const [secAnswer, setSecAnswer] = useState(securityAnswer);
 
   // Category Navigation State
-  const [activeCategory, setActiveCategory] = useState<'users' | 'devices' | 'rates' | 'theme' | 'audit' | 'all'>('users');
+  const [activeCategory, setActiveCategory] = useState<'users' | 'devices' | 'rates' | 'theme' | 'assistant' | 'audit' | 'all'>('users');
 
   const cardBg = theme === 'dark' ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-800';
   const inputBg = theme === 'dark' ? 'bg-slate-800 text-white border-slate-700' : 'bg-slate-50 text-slate-900 border-slate-200';
@@ -327,6 +338,7 @@ export default function SystemHubTab({
           { id: 'devices', label: 'Devices & Guard', icon: Smartphone, count: activeSessions.length },
           { id: 'rates', label: 'Rates & Categories', icon: Scale },
           { id: 'theme', label: 'Theme & Sync', icon: Palette },
+          { id: 'assistant', label: 'Assistant Button', icon: Mic },
           { id: 'audit', label: 'Audit Logs', icon: RefreshCw, count: auditLogs.length },
           { id: 'all', label: 'All Options', icon: Settings },
         ].map((cat) => {
@@ -640,6 +652,95 @@ export default function SystemHubTab({
                   );
                 })}
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* Floating Assistant Button Settings */}
+        {(activeCategory === 'assistant' || activeCategory === 'theme' || activeCategory === 'all') && (
+          <div className={`p-6 rounded-[2.5rem] border ${cardBg} space-y-4 shadow-md animate-fade-in`}>
+            <h3 className="text-xs font-black uppercase tracking-widest text-slate-400 border-b border-slate-200/10 pb-3 flex items-center gap-2">
+              <Mic size={14} className="text-emerald-600 dark:text-emerald-400" />
+              <span>Floating Assistant Button</span>
+            </h3>
+
+            <div className="space-y-2.5">
+              {(
+                [
+                  {
+                    key: 'visible' as const,
+                    label: 'Show floating assistant button',
+                    desc: 'Display the quick voice mic button on every main screen.'
+                  },
+                  {
+                    key: 'locked' as const,
+                    label: 'Lock button position',
+                    desc: 'Prevent holding and dragging the button to a new spot.'
+                  },
+                  {
+                    key: 'snapToEdge' as const,
+                    label: 'Snap to edge',
+                    desc: 'Snap the button to the nearest left or right edge after dragging.'
+                  },
+                  {
+                    key: 'doubleTapToOpen' as const,
+                    label: 'Double-tap to open',
+                    desc: 'Require a quick double tap to open Assistant Mode (ignores single taps).'
+                  }
+                ]
+              ).map(item => {
+                const checked = assistantFabSettings[item.key];
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    role="switch"
+                    aria-checked={checked}
+                    onClick={() =>
+                      onUpdateAssistantFabSettings?.({
+                        ...assistantFabSettings,
+                        [item.key]: !checked
+                      })
+                    }
+                    className={`w-full flex items-center justify-between gap-3 p-3 rounded-2xl border text-left transition-colors cursor-pointer ${
+                      theme === 'dark'
+                        ? 'bg-slate-800/50 border-slate-800 hover:bg-slate-800'
+                        : 'bg-slate-50/70 border-slate-200 hover:bg-slate-100/70'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold">{item.label}</div>
+                      <div className={`text-[11px] mt-0.5 ${mutedText}`}>{item.desc}</div>
+                    </div>
+                    <div
+                      className={`w-11 h-6 rounded-full shrink-0 p-0.5 transition-colors ${
+                        checked ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
+                      }`}
+                    >
+                      <div
+                        className={`w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                          checked ? 'translate-x-5' : 'translate-x-0'
+                        }`}
+                      />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="pt-2 border-t border-slate-200/10">
+              <button
+                type="button"
+                onClick={() => onResetAssistantFabPosition?.()}
+                className={`w-full py-3 px-4 rounded-2xl border font-black text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] ${
+                  theme === 'dark'
+                    ? 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+                    : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                <RotateCcw size={14} />
+                <span>Reset button position</span>
+              </button>
             </div>
           </div>
         )}
