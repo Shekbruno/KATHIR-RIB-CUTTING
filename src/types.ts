@@ -42,6 +42,35 @@ export interface Transaction {
   batchItems?: BatchItem[]; // separated batch entry items with individual measurements/prices
   isCredit?: boolean; // true = Credit (amount not yet paid), false = Paid
   paid?: boolean; // true = explicitly Paid; undefined/false = Credit (plain)
+  billedBillId?: string; // ID of active SentBill locking this entry
+  billedBillNo?: string; // Human-readable Bill No. e.g. KRC-2026-001
+}
+
+export interface SentBill {
+  id: string;
+  billNo: string; // e.g. KRC-2026-001
+  customerId: string;
+  customerName: string;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  entryIds: string[]; // cutting transaction IDs locked in this bill
+  paymentIds: string[]; // payment transaction IDs included in this bill
+  oldBalance: number; // carried forward from previous bill (labeled "Old Balance")
+  currentCharges: number; // sum of new cutting entries in this bill
+  paymentsReceived: number; // sum of payments included in this bill
+  totalPayable: number; // oldBalance + currentCharges - paymentsReceived
+  totalWeight: number; // sum of cutting weights in kg
+  sentAt: string; // ISO string
+  updatedAt?: string; // ISO string for sync conflict resolution
+  sentBy: string; // operator name
+  status: 'active' | 'carried_forward' | 'settled' | 'unlocked';
+  carriedForwardToBillId?: string;
+  carriedForwardToBillNo?: string;
+  previousBillId?: string;
+  previousBillNo?: string;
+  unlockedAt?: string;
+  unlockedBy?: string;
+  note?: string;
 }
 
 export interface FabricRates {

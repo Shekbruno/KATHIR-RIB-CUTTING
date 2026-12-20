@@ -24,11 +24,22 @@ export interface PdfBrandingOptions {
   showActiveBanner?: boolean;
 }
 
+export interface PdfBillingInfo {
+  billNo?: string;
+  periodLabel?: string;
+  oldBalance?: number;
+  currentCharges?: number;
+  paymentsReceived?: number;
+  totalPayable?: number;
+  isDuplicate?: boolean;
+}
+
 export interface GenerateLedgerCardPdfParams extends PdfBrandingOptions {
   customer?: Customer | null;
   transactions: Transaction[];
   style?: 'traditional' | 'modern';
   documentKind?: 'ledger' | 'statement';
+  billingInfo?: PdfBillingInfo;
 }
 
 export interface GenerateSlipPdfParams extends PdfBrandingOptions {
@@ -63,6 +74,14 @@ export interface GeneratedPdfResult {
   pageCount: number;
 }
 
+export interface GeneratedImageResult {
+  blob: Blob;
+  fileName: string;
+  dataUrl: string;
+  width: number;
+  height: number;
+}
+
 export interface SharePdfResult {
   mode: 'shared' | 'downloaded' | 'cancelled';
   whatsappUrl?: string;
@@ -73,6 +92,10 @@ const MARGIN_MM = 10;
 const CONTENT_WIDTH_MM = 190; // 210 - 2*10
 const CONTENT_HEIGHT_MM = 277; // 297 - 2*10
 const PAGE_HEIGHT_PX = Math.floor((PAGE_WIDTH_PX * CONTENT_HEIGHT_MM) / CONTENT_WIDTH_MM); // ~1157px
+
+// Safe canvas bounds for iOS Safari & Android WebViews (~16.7M px ceiling)
+const MAX_IMAGE_CANVAS_PIXELS = 14_000_000;
+const MAX_IMAGE_CANVAS_HEIGHT = 12_000;
 
 const PDF_FONT_SERIF = "Georgia, 'Segoe UI', Roboto, 'Noto Sans Tamil', sans-serif";
 const PDF_FONT_SANS = "'Segoe UI', Roboto, 'Noto Sans Tamil', sans-serif";
@@ -139,9 +162,10 @@ export function triggerBlobDownload(blob: Blob, fileName: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-export async function shareOrDownloadPdf(
+export async function shareOrDownloadFile(
   blob: Blob,
   fileName: string,
+  mimeType: string,
   options: {
     shareTitle: string;
     shareText: string;
@@ -157,7 +181,7 @@ export async function shareOrDownloadPdf(
     typeof navigator.canShare === 'function'
   ) {
     try {
-      const file = new File([blob], fileName, { type: 'application/pdf' });
+      const file = new File([blob], fileName, { type: mimeType });
       if (navigator.canShare({ files: [file] })) {
         await navigator.share({
           files: [file],
@@ -170,7 +194,7 @@ export async function shareOrDownloadPdf(
       if (err && err.name === 'AbortError') {
         return { mode: 'cancelled', whatsappUrl };
       }
-      // Fall back to direct download if browser rejects file share (e.g. iframe restriction)
+      console.warn(`Web Share (${mimeType}) failed, falling back to download:`, err);
     }
   }
 
@@ -178,15 +202,41 @@ export async function shareOrDownloadPdf(
   return { mode: 'downloaded', whatsappUrl };
 }
 
-function nextFrame(): Promise<void> {
-  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+export async function shareOrDownloadPdf(
+  blob: Blob,
+  fileName: string,
+  options: {
+    shareTitle: string;
+    shareText: string;
+    customerPhone?: string | null;
+  }
+): Promise<SharePdfResult> {
+  return shareOrDownloadFile(blob, fileName, 'application/pdf', options);
 }
 
-async function waitForFontsReady(): Promise<void> {
+export async function shareOrDownloadImage(
+  blob: Blob,
+  fileName: string,
+  options: {
+    shareTitle: string;
+    shareText: string;
+    customerPhone?: string | null;
+  }
+): Promise<SharePdfResult> {
+  return shareOrDownloadFile(blob, fileName, blob.type || 'image/jpeg', options);
+}
+
+function nextFrame(win?: Window | null): Promise<void> {
+  const target = win && typeof win.requestAnimationFrame === 'function' ? win : window;
+  return new Promise((resolve) => target.requestAnimationFrame(() => resolve()));
+}
+
+async function waitForFontsReady(doc?: Document | null): Promise<void> {
   try {
-    if (typeof document !== 'undefined' && 'fonts' in document && document.fonts?.ready) {
+    const targetDoc = doc || document;
+    if (targetDoc && 'fonts' in targetDoc && targetDoc.fonts?.ready) {
       await Promise.race([
-        document.fonts.ready,
+        targetDoc.fonts.ready,
         new Promise((resolve) => setTimeout(resolve, 400)),
       ]);
     }
@@ -195,36 +245,157 @@ async function waitForFontsReady(): Promise<void> {
   }
 }
 
-function createOffscreenStage(): HTMLDivElement {
-  const stage = document.createElement('div');
-  stage.setAttribute('data-kathir-pdf-stage', 'true');
-  stage.style.cssText = [
+interface IsolatedRenderHost {
+  iframe: HTMLIFrameElement;
+  win: Window;
+  doc: Document;
+  root: HTMLDivElement;
+  resize: (heightPx: number) => void;
+  cleanup: () => void;
+}
+
+/**
+ * Creates a clean, same-origin isolated iframe with ZERO external stylesheets
+ * and ZERO Tailwind v4 CSS rules (eliminating html2canvas oklch()/color-mix() crashes
+ * and preventing cloning the huge main application DOM on mobile browsers).
+ */
+function createIsolatedRenderHost(widthPx = PAGE_WIDTH_PX): IsolatedRenderHost {
+  const iframe = document.createElement('iframe');
+  iframe.setAttribute('data-kathir-export-frame', 'true');
+  iframe.setAttribute('aria-hidden', 'true');
+  iframe.tabIndex = -1;
+  iframe.style.cssText = [
     'position: fixed',
-    'left: -10000px',
+    'left: -12000px',
     'top: 0',
-    `width: ${PAGE_WIDTH_PX}px`,
+    `width: ${widthPx}px`,
+    `height: ${PAGE_HEIGHT_PX + 100}px`,
+    'border: 0',
+    'margin: 0',
+    'padding: 0',
     'pointer-events: none',
     'z-index: -1',
     'background: #ffffff',
-    `font-family: ${PDF_FONT_SERIF}`,
-    'color: #002a54',
-    'line-height: 1.35',
-    'box-sizing: border-box',
   ].join(';');
-  document.body.appendChild(stage);
-  return stage;
+
+  document.body.appendChild(iframe);
+
+  const win = iframe.contentWindow;
+  const doc = iframe.contentDocument;
+  if (!win || !doc) {
+    iframe.remove();
+    throw new Error('Could not initialize isolated export renderer.');
+  }
+
+  doc.open();
+  doc.write(`<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: ${widthPx}px;
+    background: #ffffff;
+    color: #002a54;
+    font-family: ${PDF_FONT_SERIF};
+    line-height: 1.35;
+    -webkit-font-smoothing: antialiased;
+  }
+</style>
+</head>
+<body><div id="kathir-root" style="width:${widthPx}px;background:#ffffff;"></div></body>
+</html>`);
+  doc.close();
+
+  const root = doc.getElementById('kathir-root') as HTMLDivElement | null;
+  if (!root) {
+    iframe.remove();
+    throw new Error('Could not mount isolated export container.');
+  }
+
+  return {
+    iframe,
+    win,
+    doc,
+    root,
+    resize: (heightPx: number) => {
+      const clamped = Math.max(200, Math.ceil(heightPx) + 40);
+      iframe.style.height = `${clamped}px`;
+    },
+    cleanup: () => {
+      try {
+        iframe.remove();
+      } catch {
+        // Ignore teardown errors
+      }
+    },
+  };
 }
 
-function measureHtmlHeight(stage: HTMLDivElement, html: string, widthPx: number): number {
-  const probe = document.createElement('div');
+function measureHtmlHeight(host: IsolatedRenderHost, html: string, widthPx: number): number {
+  const probe = host.doc.createElement('div');
   probe.style.cssText = `width:${widthPx}px;box-sizing:border-box;font-family:${PDF_FONT_SERIF};`;
   probe.innerHTML = html;
-  stage.appendChild(probe);
+  host.root.appendChild(probe);
   const height = Math.ceil(probe.getBoundingClientRect().height);
-  stage.removeChild(probe);
+  host.root.removeChild(probe);
   return height;
 }
 
+function dataUrlToBlob(dataUrl: string, mimeType: string): Blob {
+  const parts = dataUrl.split(',');
+  const binary = atob(parts[1] || '');
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType });
+}
+
+function canvasToBlob(canvas: HTMLCanvasElement, mimeType: string, quality: number): Promise<{ blob: Blob; dataUrl: string }> {
+  const dataUrl = canvas.toDataURL(mimeType, quality);
+  return new Promise((resolve) => {
+    if (typeof canvas.toBlob === 'function') {
+      try {
+        canvas.toBlob(
+          (blob) => {
+            if (blob && blob.size > 0) {
+              resolve({ blob, dataUrl });
+            } else {
+              resolve({ blob: dataUrlToBlob(dataUrl, mimeType), dataUrl });
+            }
+          },
+          mimeType,
+          quality
+        );
+        return;
+      } catch {
+        // Fallback below
+      }
+    }
+    resolve({ blob: dataUrlToBlob(dataUrl, mimeType), dataUrl });
+  });
+}
+
+function buildLogoEmblemHtml(size: number): string {
+  const innerSize = Math.max(24, size - 10);
+  const fontSize = Math.round(size * 0.5);
+  return `
+    <div style="width:${size}px;height:${size}px;border:3px solid #0B5F30;border-radius:50%;display:flex;align-items:center;justify-content:center;background-color:#ffffff;box-sizing:border-box;flex-shrink:0;">
+      <div style="width:${innerSize}px;height:${innerSize}px;border:1.5px solid #0B5F30;border-radius:50%;display:flex;align-items:center;justify-content:center;font-family:Georgia,serif;font-weight:900;font-style:italic;font-size:${fontSize}px;line-height:1;color:#0B5F30;box-sizing:border-box;padding-right:2px;">K</div>
+    </div>
+  `;
+}
+
+/**
+ * Uses a clean 3-column flex layout with a pure HTML/CSS circular K emblem
+ * (no inline SVG, no absolute positioning, no CSS transforms) so html2canvas
+ * renders crisply and reliably on every mobile browser and Android WebView.
+ */
 function buildKathirHeaderHtml(opts: PdfBrandingOptions, compact = false): string {
   const title = escapeHtml(opts.headerTitle || DEFAULT_HEADER_TITLE);
   const subtitle = escapeHtml(opts.headerSubtitle || DEFAULT_HEADER_SUBTITLE);
@@ -236,27 +407,19 @@ function buildKathirHeaderHtml(opts: PdfBrandingOptions, compact = false): strin
     .map((ph, idx) => `<div>${idx === 0 ? 'Cell: ' : ''}${escapeHtml(ph)}</div>`)
     .join('');
 
-  const logoSize = compact ? 44 : 54;
-  const titleSize = compact ? 22 : 26;
-  const padY = compact ? 10 : 14;
+  const logoSize = compact ? 46 : 54;
+  const titleSize = compact ? 21 : 25;
+  const padY = compact ? 10 : 13;
 
   return `
-    <div style="border: 3px solid #0B5F30; border-radius: 18px; padding: ${padY}px 16px; text-align: center; position: relative; color: #0B5F30; background-color: #fcfbf7; box-sizing: border-box; font-family: ${PDF_FONT_SERIF}; min-height: ${compact ? 74 : 96}px; display: flex; flex-direction: column; justify-content: center;">
-      <div style="position: absolute; left: 14px; top: 50%; transform: translateY(-50%); display: flex; align-items: center; justify-content: center;">
-        <svg width="${logoSize}" height="${logoSize}" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <circle cx="50" cy="50" r="42" stroke="#0B5F30" stroke-width="3.2" fill="none" />
-          <path d="M22 45 C25 25, 45 15, 65 20 C75 22, 82 32, 78 45 C75 52, 65 55, 55 58 C45 61, 32 68, 40 80 C44 86, 52 88, 62 82 C65 80, 68 76, 68 72" stroke="#0B5F30" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-          <circle cx="78" cy="45" r="3" fill="#0B5F30" />
-          <circle cx="68" cy="72" r="3" fill="#0B5F30" />
-          <text x="50" y="65" font-family="Georgia, serif" font-size="48" font-weight="bold" font-style="italic" text-anchor="middle" fill="#0B5F30">K</text>
-        </svg>
+    <div style="border: 3px solid #0B5F30; border-radius: 18px; padding: ${padY}px 14px; color: #0B5F30; background-color: #fcfbf7; box-sizing: border-box; font-family: ${PDF_FONT_SERIF}; display: flex; align-items: center; justify-content: space-between; gap: 12px;">
+      ${buildLogoEmblemHtml(logoSize)}
+      <div style="flex: 1; min-width: 0; text-align: center;">
+        <div style="font-size: ${titleSize}px; font-weight: 900; margin: 0; text-transform: uppercase; letter-spacing: 0.03em; color: #0B5F30; line-height: 1.15;">${title}</div>
+        <div style="font-size: 11px; color: #0B5F30; margin-top: 4px; font-weight: 700; font-family: ${PDF_FONT_SANS}; line-height: 1.3;">${subtitle}</div>
       </div>
-      <div style="position: absolute; right: 14px; top: 50%; transform: translateY(-50%); text-align: right; font-size: 10.5px; font-weight: 700; font-family: ${PDF_FONT_SANS}; line-height: 1.4; color: #0B5F30;">
+      <div style="text-align: right; font-size: 10.5px; font-weight: 700; font-family: ${PDF_FONT_SANS}; line-height: 1.45; color: #0B5F30; flex-shrink: 0; min-width: 112px;">
         ${phoneLines}
-      </div>
-      <div style="padding: 0 118px;">
-        <div style="font-size: ${titleSize}px; font-weight: 900; margin: 0; text-transform: uppercase; letter-spacing: 0.04em; color: #0B5F30; line-height: 1.15;">${title}</div>
-        <div style="font-size: 11px; color: #0B5F30; margin-top: 4px; font-weight: 700; font-family: ${PDF_FONT_SANS};">${subtitle}</div>
       </div>
     </div>
   `;
@@ -266,16 +429,29 @@ function buildClientStripHtml(
   clientName: string,
   phone: string | undefined,
   dateLabel: string,
-  subtitleBadge?: string
+  subtitleBadge?: string,
+  billingInfo?: PdfBillingInfo
 ): string {
+  const duplicateBannerHtml = billingInfo?.isDuplicate
+    ? `<div style="margin-top: 8px; padding: 6px 12px; border: 2px dashed #b91c1c; border-radius: 10px; background-color: #fef2f2; color: #991b1b; font-family: ${PDF_FONT_SANS}; font-size: 11px; font-weight: 900; letter-spacing: 0.12em; text-transform: uppercase; text-align: center;">DUPLICATE COPY &bull; PREVIOUSLY SENT BILL &bull; FOR REFERENCE ONLY</div>`
+    : '';
+  const billMetaHtml = billingInfo?.billNo || billingInfo?.periodLabel
+    ? `<div style="font-size: 10.5px; font-weight: 800; color: #0f172a; margin-top: 3px; font-family: ${PDF_FONT_MONO};">
+        ${billingInfo.billNo ? `Bill No: ${escapeHtml(billingInfo.billNo)}` : ''}${billingInfo.billNo && billingInfo.periodLabel ? ' &bull; ' : ''}${billingInfo.periodLabel ? escapeHtml(billingInfo.periodLabel) : ''}
+      </div>`
+    : '';
+
   return `
+    ${duplicateBannerHtml}
     <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 4px; margin-top: 10px; margin-bottom: 12px; border-bottom: 1.5px solid #a3c1ad; font-family: ${PDF_FONT_SANS};">
       <div style="min-width: 0; padding-right: 12px;">
         <div style="font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: #475569; font-weight: 700;">Client</div>
         <div style="font-size: 18px; font-weight: 800; color: #002a54; line-height: 1.25; word-break: break-word;">${escapeHtml(clientName)}</div>
         ${subtitleBadge ? `<div style="font-size: 10px; font-weight: 700; color: #0B5F30; margin-top: 2px;">${escapeHtml(subtitleBadge)}</div>` : ''}
+        ${billMetaHtml}
       </div>
       <div style="text-align: right; font-size: 12px; color: #334155; font-weight: 600; flex-shrink: 0; line-height: 1.45;">
+        ${billingInfo?.billNo ? `<div style="display: inline-block; padding: 2px 7px; border-radius: 6px; background-color: ${billingInfo.isDuplicate ? '#fee2e2' : '#eef5f0'}; border: 1.5px solid ${billingInfo.isDuplicate ? '#dc2626' : '#0B5F30'}; color: ${billingInfo.isDuplicate ? '#991b1b' : '#0B5F30'}; font-size: 10px; font-weight: 900; font-family: ${PDF_FONT_MONO}; margin-bottom: 3px;">${billingInfo.isDuplicate ? 'DUPLICATE' : escapeHtml(billingInfo.billNo)}</div>` : ''}
         ${phone ? `<div>Ph: ${escapeHtml(phone)}</div>` : ''}
         <div>Date: ${escapeHtml(dateLabel)}</div>
       </div>
@@ -283,14 +459,19 @@ function buildClientStripHtml(
   `;
 }
 
-function buildPageFooterHtml(customFooter: string, pageNum: number, totalPages: number): string {
+function buildPageFooterHtml(customFooter: string, pageNum?: number, totalPages?: number): string {
+  const pageIndicator =
+    typeof pageNum === 'number' && typeof totalPages === 'number'
+      ? `<div style="font-weight: 800; color: #002a54; font-family: ${PDF_FONT_MONO}; flex-shrink: 0;">Page ${pageNum} of ${totalPages}</div>`
+      : `<div style="font-weight: 700; color: #64748b; font-family: ${PDF_FONT_MONO}; flex-shrink: 0; font-size: 9.5px;">Kathir Billing</div>`;
+
   return `
-    <div style="margin-top: auto; padding-top: 10px; border-top: 1px dashed #a3c1ad; display: flex; justify-content: space-between; align-items: center; font-family: ${PDF_FONT_SANS}; font-size: 10.5px; color: #475569;">
+    <div style="margin-top: auto; padding-top: 10px; border-top: 1px dashed #a3c1ad; display: flex; justify-content: space-between; align-items: center; gap: 12px; font-family: ${PDF_FONT_SANS}; font-size: 10.5px; color: #475569;">
       <div>
         <span style="font-weight: 700; color: #334155;">${escapeHtml(customFooter)}</span>
         <span style="margin-left: 8px; color: #64748b;">• Kathir Billing Network</span>
       </div>
-      <div style="font-weight: 800; color: #002a54; font-family: ${PDF_FONT_MONO}; flex-shrink: 0;">Page ${pageNum} of ${totalPages}</div>
+      ${pageIndicator}
     </div>
   `;
 }
@@ -299,68 +480,72 @@ function buildPaidChipHtml(compact = false): string {
   return `<span style="display: inline-block; padding: ${compact ? '1px 4px' : '1px 6px'}; border-radius: 4px; border: 1.5px solid #047857; background-color: #d1fae5; color: #065f46; font-family: ${PDF_FONT_SANS}; font-size: ${compact ? '7.5px' : '9px'}; font-weight: 900; letter-spacing: 0.06em; line-height: 1.25; vertical-align: middle;">PAID</span>`;
 }
 
+async function captureElementCanvas(
+  host: IsolatedRenderHost,
+  html: string,
+  widthPx: number,
+  desiredScale = 2,
+  enforceMaxImageBounds = false
+): Promise<HTMLCanvasElement> {
+  const { default: html2canvas } = await import('html2canvas');
+
+  host.root.innerHTML = html;
+  const pageEl = host.root.firstElementChild as HTMLElement | null;
+  if (!pageEl) {
+    throw new Error('Could not build printable content.');
+  }
+
+  await waitForFontsReady(host.doc);
+  await nextFrame(host.win);
+
+  const targetHeight = Math.max(100, Math.ceil(pageEl.getBoundingClientRect().height));
+  host.resize(targetHeight);
+  await nextFrame(host.win);
+
+  let scale = desiredScale;
+  if (enforceMaxImageBounds) {
+    if (targetHeight * scale > MAX_IMAGE_CANVAS_HEIGHT) {
+      scale = MAX_IMAGE_CANVAS_HEIGHT / targetHeight;
+    }
+    if (widthPx * scale * (targetHeight * scale) > MAX_IMAGE_CANVAS_PIXELS) {
+      scale = Math.sqrt(MAX_IMAGE_CANVAS_PIXELS / (widthPx * targetHeight));
+    }
+    scale = Math.max(1, Math.min(desiredScale, scale));
+  }
+
+  const canvas = await html2canvas(pageEl, {
+    scale,
+    useCORS: true,
+    allowTaint: false,
+    backgroundColor: '#fcfbf7',
+    width: widthPx,
+    height: targetHeight,
+    windowWidth: widthPx,
+    windowHeight: targetHeight,
+    scrollX: 0,
+    scrollY: 0,
+    logging: false,
+  });
+
+  if (!canvas || canvas.width <= 0 || canvas.height <= 0) {
+    throw new Error('Generated canvas is empty.');
+  }
+
+  return canvas;
+}
+
 async function renderPagesToPdfBlob(
-  stage: HTMLDivElement,
+  host: IsolatedRenderHost,
   pageHtmlList: string[],
   quality = 0.85
 ): Promise<Blob> {
-  const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
-    import('html2canvas'),
-    import('jspdf'),
-  ]);
-
-  await waitForFontsReady();
-  await nextFrame();
-
+  const { jsPDF } = await import('jspdf');
   const canvases: HTMLCanvasElement[] = [];
 
   for (let i = 0; i < pageHtmlList.length; i++) {
-    stage.innerHTML = pageHtmlList[i];
-    const pageEl = stage.firstElementChild as HTMLElement;
-    await nextFrame();
-
-    const targetHeight = Math.max(100, Math.ceil(pageEl.getBoundingClientRect().height));
-
-    const canvas = await html2canvas(pageEl, {
-      scale: 2,
-      useCORS: true,
-      backgroundColor: '#ffffff',
-      width: PAGE_WIDTH_PX,
-      height: targetHeight,
-      windowWidth: PAGE_WIDTH_PX,
-      windowHeight: targetHeight,
-      scrollX: 0,
-      scrollY: 0,
-      logging: false,
-      onclone: (clonedDoc) => {
-        // Strip Tailwind v4 / external stylesheets so html2canvas never parses oklch() or loads remote fonts
-        clonedDoc.querySelectorAll('style, link[rel="stylesheet"]').forEach((node) => {
-          node.remove();
-        });
-        const baseStyle = clonedDoc.createElement('style');
-        baseStyle.textContent = `
-          *, *::before, *::after { box-sizing: border-box; }
-          html, body { margin: 0; padding: 0; background: #ffffff; }
-        `;
-        clonedDoc.head.appendChild(baseStyle);
-
-        const clonedStage = clonedDoc.querySelector('[data-kathir-pdf-stage="true"]') as HTMLElement | null;
-        if (clonedStage) {
-          Array.from(clonedDoc.body.children).forEach((child) => {
-            if (child !== clonedStage) {
-              (child as HTMLElement).style.display = 'none';
-            }
-          });
-          clonedStage.style.position = 'static';
-          clonedStage.style.left = '0';
-          clonedStage.style.top = '0';
-          clonedStage.style.zIndex = '1';
-        }
-      },
-    });
-
+    const canvas = await captureElementCanvas(host, pageHtmlList[i], PAGE_WIDTH_PX, 2, true);
     canvases.push(canvas);
-    await nextFrame();
+    await nextFrame(host.win);
   }
 
   const encodePdf = (jpegQuality: number): Blob => {
@@ -408,291 +593,10 @@ async function renderPagesToPdfBlob(
 
 function wrapA4Page(innerHtml: string, fillFullHeight = true): string {
   return `
-    <div style="width: ${PAGE_WIDTH_PX}px; ${fillFullHeight ? `height: ${PAGE_HEIGHT_PX}px;` : `min-height: ${PAGE_HEIGHT_PX}px;`} background-color: #fcfbf7; border: 3px solid #a3c1ad; border-radius: 18px; padding: 18px 20px; display: flex; flex-direction: column; box-sizing: border-box; font-family: ${PDF_FONT_SERIF}; color: #002a54; overflow: hidden;">
+    <div style="width: ${PAGE_WIDTH_PX}px; ${fillFullHeight ? `height: ${PAGE_HEIGHT_PX}px;` : ''} background-color: #fcfbf7; border: 3px solid #a3c1ad; border-radius: 18px; padding: 18px 20px; display: flex; flex-direction: column; box-sizing: border-box; font-family: ${PDF_FONT_SERIF}; color: #002a54; overflow: hidden;">
       ${innerHtml}
     </div>
   `;
-}
-
-export async function generateLedgerCardPdf(
-  params: GenerateLedgerCardPdfParams
-): Promise<GeneratedPdfResult> {
-  const {
-    customer,
-    transactions,
-    style = 'traditional',
-    customFooter = DEFAULT_FOOTER,
-  } = params;
-
-  const clientName = customer?.name || transactions[0]?.customerName || 'Client';
-  const todayIso = getLocalIsoDate();
-  const dateLabel = new Date().toLocaleDateString('en-IN', { dateStyle: 'medium' });
-  const fileName = `Kathir_Ledger_${sanitizeFileNamePart(clientName)}_${todayIso}.pdf`;
-
-  const cuttingTxs = transactions.filter((t) => t.type === 'cutting');
-  const paymentTxs = transactions.filter((t) => t.type === 'payment');
-
-  const totalWeight = cuttingTxs.reduce((sum, t) => sum + (t.weight || 0), 0);
-  const totalCuttingCharge = cuttingTxs.reduce((sum, t) => sum + t.amount, 0);
-  const totalPayments = paymentTxs.reduce((sum, t) => sum + Math.abs(t.amount), 0);
-
-  const rates = Array.from(new Set(cuttingTxs.map((t) => t.rate).filter(Boolean)));
-  const rateDisplay = rates.length === 1 ? String(rates[0]) : rates.length > 1 ? 'Var' : '15';
-
-  const grandTotal = customer?.balance ?? totalCuttingCharge - totalPayments;
-  const previousBalance = grandTotal - (totalCuttingCharge - totalPayments);
-
-  const stage = createOffscreenStage();
-  try {
-    const innerWidth = PAGE_WIDTH_PX - 46; // 20px*2 padding + 3px*2 border
-    const headerHtml = buildKathirHeaderHtml(params, false);
-    const clientStripHtml = buildClientStripHtml(
-      clientName,
-      customer?.phone,
-      dateLabel,
-      style === 'modern' ? 'Account Statement' : undefined
-    );
-    const sampleFooterHtml = buildPageFooterHtml(customFooter, 1, 1);
-
-    const headerH = measureHtmlHeight(stage, headerHtml, innerWidth);
-    const clientStripH = measureHtmlHeight(stage, clientStripHtml, innerWidth);
-    const footerH = measureHtmlHeight(stage, sampleFooterHtml, innerWidth);
-    const pageInnerTotalH = PAGE_HEIGHT_PX - 42; // vertical padding + border
-    const availableBodyH = Math.max(260, pageInnerTotalH - headerH - clientStripH - footerH - 14);
-
-    // Build totals & payments block
-    const paymentItemsHtml = paymentTxs
-      .map(
-        (tx) => `
-        <div style="display: flex; justify-content: space-between; gap: 10px; font-size: 11.5px; padding: 2px 0; color: #166534; font-family: ${PDF_FONT_SANS};">
-          <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">&bull; ${escapeHtml(new Date(tx.createdAt).toLocaleDateString('en-IN'))} (${escapeHtml(tx.note || 'Cash')}):</span>
-          <strong style="flex-shrink: 0;">-₹${Math.abs(tx.amount).toLocaleString('en-IN')}</strong>
-        </div>
-      `
-      )
-      .join('');
-
-    const paymentsBoxHtml =
-      paymentTxs.length > 0
-        ? `
-        <div style="background-color: #f0f7f4; padding: 10px 12px; border-radius: 12px; border: 1.5px solid #bbf7d0; flex: 1; min-width: 240px; max-width: 390px;">
-          <div style="font-weight: 800; color: #146c43; margin-bottom: 5px; font-size: 12.5px; font-family: ${PDF_FONT_SANS};">Payments Received (${paymentTxs.length}):</div>
-          <div style="${paymentTxs.length > 6 ? 'display: grid; grid-template-columns: 1fr 1fr; column-gap: 12px;' : ''}">
-            ${paymentItemsHtml}
-          </div>
-        </div>
-      `
-        : '<div></div>';
-
-    const totalsSectionHtml = `
-      <div style="border-top: 2px dashed #a3c1ad; padding-top: 12px; margin-top: 10px; display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; font-family: ${PDF_FONT_SANS};">
-        ${paymentsBoxHtml}
-        <div style="min-width: 270px; background-color: #ffffff; border: 2px solid #a3c1ad; border-radius: 14px; padding: 12px 14px; box-sizing: border-box; margin-left: auto;">
-          <div style="display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 5px; color: #334155;">
-            <span>Total Weight:</span>
-            <strong style="font-size: 14.5px; color: #0f172a;">${totalWeight.toFixed(2)} kg</strong>
-          </div>
-          <div style="display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 5px; color: #334155;">
-            <span>Charges (${totalWeight.toFixed(1)} × ₹${escapeHtml(rateDisplay)}):</span>
-            <strong style="color: #0f172a;">₹${totalCuttingCharge.toLocaleString('en-IN')}</strong>
-          </div>
-          ${
-            previousBalance !== 0
-              ? `
-            <div style="display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 5px; color: #334155;">
-              <span>Previous Balance:</span>
-              <strong style="color: #0f172a;">₹${previousBalance.toLocaleString('en-IN')}</strong>
-            </div>
-          `
-              : ''
-          }
-          ${
-            totalPayments > 0
-              ? `
-            <div style="display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 5px; color: #166534;">
-              <span>Payments:</span>
-              <strong>-₹${totalPayments.toLocaleString('en-IN')}</strong>
-            </div>
-          `
-              : ''
-          }
-          <div style="border-top: 2px solid #002a54; padding-top: 7px; margin-top: 7px; display: flex; justify-content: space-between; font-size: 16px; font-weight: 900; border-bottom: 4px double #002a54; padding-bottom: 4px; color: #002a54;">
-            <span>GRAND TOTAL:</span>
-            <span>₹${grandTotal.toLocaleString('en-IN')}</span>
-          </div>
-        </div>
-      </div>
-    `;
-
-    const totalsH = measureHtmlHeight(stage, totalsSectionHtml, innerWidth);
-
-    const rowBlocks: string[] = [];
-
-    if (style === 'traditional') {
-      // Build individual entry box cards
-      let cellCount = 0;
-      const cardHtmlItems: string[] = [];
-
-      cuttingTxs.forEach((tx) => {
-        const d = new Date(tx.createdAt);
-        const dateStr = `${d.getDate()}/${d.getMonth() + 1}`;
-
-        if (tx.batchItems && tx.batchItems.length > 0) {
-          tx.batchItems.forEach((item, sidx) => {
-            cellCount++;
-            const weightStr = item.weight ? item.weight.toFixed(1) : '0.0';
-            const measurementStr = item.measurement || tx.specification || '-';
-            const rateStr = item.rate || tx.rate || 0;
-            const isPaid = isBatchItemPaid(item, tx);
-            cardHtmlItems.push(
-              buildLedgerCardCellHtml({
-                index: cellCount,
-                dateStr,
-                rollLabel: `(R${sidx + 1})`,
-                weightStr,
-                rateStr,
-                measurementStr,
-                isPaid,
-              })
-            );
-          });
-        } else {
-          cellCount++;
-          const weightStr = tx.weight ? tx.weight.toFixed(1) : '0.0';
-          const measurementStr = tx.specification || '-';
-          const isPaid = isEntryPaid(tx);
-          cardHtmlItems.push(
-            buildLedgerCardCellHtml({
-              index: cellCount,
-              dateStr,
-              weightStr,
-              rateStr: tx.rate || 0,
-              measurementStr,
-              isPaid,
-            })
-          );
-        }
-      });
-
-      if (cardHtmlItems.length === 0) {
-        rowBlocks.push(`
-          <div style="text-align: center; padding: 28px 12px; border: 1.5px dashed #a3c1ad; border-radius: 12px; color: #64748b; font-family: ${PDF_FONT_SANS}; font-size: 13px; margin-bottom: 10px;">
-            No cutting entries in this ledger period.
-          </div>
-        `);
-      } else {
-        // 5 columns per row on 748px inner width -> crisp, spacious boxes, ~30 entries on page 1
-        const COLS = 5;
-        for (let i = 0; i < cardHtmlItems.length; i += COLS) {
-          const slice = cardHtmlItems.slice(i, i + COLS);
-          const fillers = Array.from({ length: COLS - slice.length })
-            .map(() => '<div></div>')
-            .join('');
-          rowBlocks.push(`
-            <div style="display: grid; grid-template-columns: repeat(${COLS}, 1fr); gap: 8px; margin-bottom: 8px;">
-              ${slice.join('')}
-              ${fillers}
-            </div>
-          `);
-        }
-      }
-    } else {
-      // Modern statement table rows
-      const tableHeaderRow = `
-        <div style="display: flex; justify-content: space-between; align-items: center; padding: 7px 10px; background-color: #eef5f0; border: 1px solid #a3c1ad; border-radius: 8px; font-family: ${PDF_FONT_SANS}; font-size: 10.5px; font-weight: 800; color: #002a54; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 6px;">
-          <span>Date & Description</span>
-          <span>Amount</span>
-        </div>
-      `;
-      rowBlocks.push(tableHeaderRow);
-
-      if (transactions.length === 0) {
-        rowBlocks.push(`
-          <div style="text-align: center; padding: 24px 12px; color: #64748b; font-family: ${PDF_FONT_SANS}; font-size: 12.5px;">
-            No transactions recorded.
-          </div>
-        `);
-      } else {
-        transactions.forEach((tx) => {
-          const isCutting = tx.type === 'cutting';
-          const isTxPaid = isCutting && isEntryPaid(tx);
-          const txDate = new Date(tx.createdAt).toLocaleDateString('en-IN', {
-            day: '2-digit',
-            month: 'short',
-            year: 'numeric',
-          });
-          const detailLine = isCutting
-            ? `${tx.weight?.toFixed(2) || '0.00'} kg @ ₹${tx.rate || 0}/kg${tx.specification ? ` • Spec: ${tx.specification}` : ''}`
-            : tx.note || 'Cash / UPI Payment';
-          const rowBoxStyle = isTxPaid
-            ? 'background-color: #ecfdf5; border: 1px solid #a7f3d0; border-left: 4px solid #059669; border-radius: 8px;'
-            : 'background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px;';
-
-          rowBlocks.push(`
-            <div style="${rowBoxStyle} padding: 8px 10px; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; gap: 12px; font-family: ${PDF_FONT_SANS};">
-              <div style="min-width: 0;">
-                <div style="font-size: 12.5px; font-weight: 800; color: #0f172a;">
-                  ${escapeHtml(isCutting ? `${tx.fabricType || 'Fine'} Cutting` : 'Payment Received')}
-                  <span style="font-weight: 600; color: #64748b; font-size: 11px; margin-left: 6px;">${escapeHtml(txDate)}</span>
-                </div>
-                <div style="font-size: 11px; color: #475569; margin-top: 2px;">${escapeHtml(detailLine)}</div>
-              </div>
-              <div style="text-align: right; flex-shrink: 0; font-size: 13.5px; font-weight: 900; color: ${isCutting ? '#0f172a' : '#15803d'};">
-                <span>${isCutting ? `₹${tx.amount.toLocaleString('en-IN')}` : `-₹${Math.abs(tx.amount).toLocaleString('en-IN')}`}</span>
-                ${isTxPaid ? `<span style="margin-left: 6px;">${buildPaidChipHtml(false)}</span>` : ''}
-              </div>
-            </div>
-          `);
-        });
-      }
-    }
-
-    // Measure each row block and pack cleanly into pages (never splits any row!)
-    const rowHeights = rowBlocks.map((html) => measureHtmlHeight(stage, html, innerWidth));
-
-    const pagesContent: { bodyHtml: string; includeTotals: boolean }[] = [];
-    let currentRows: string[] = [];
-    let currentUsedH = 0;
-
-    for (let i = 0; i < rowBlocks.length; i++) {
-      const h = rowHeights[i];
-      if (currentRows.length > 0 && currentUsedH + h > availableBodyH) {
-        pagesContent.push({ bodyHtml: currentRows.join(''), includeTotals: false });
-        currentRows = [];
-        currentUsedH = 0;
-      }
-      currentRows.push(rowBlocks[i]);
-      currentUsedH += h;
-    }
-
-    // Place totals at the end of the last page; move to a fresh page if it would overflow
-    if (currentRows.length === 0) {
-      pagesContent.push({ bodyHtml: '', includeTotals: true });
-    } else if (currentUsedH + totalsH <= availableBodyH) {
-      pagesContent.push({ bodyHtml: currentRows.join(''), includeTotals: true });
-    } else {
-      pagesContent.push({ bodyHtml: currentRows.join(''), includeTotals: false });
-      pagesContent.push({ bodyHtml: '', includeTotals: true });
-    }
-
-    const totalPages = pagesContent.length;
-    const pageHtmlList = pagesContent.map((pg, idx) =>
-      wrapA4Page(`
-        ${headerHtml}
-        ${clientStripHtml}
-        <div style="flex: 1; display: flex; flex-direction: column;">
-          <div>${pg.bodyHtml}</div>
-          ${pg.includeTotals ? totalsSectionHtml : ''}
-        </div>
-        ${buildPageFooterHtml(customFooter, idx + 1, totalPages)}
-      `)
-    );
-
-    const blob = await renderPagesToPdfBlob(stage, pageHtmlList, 0.85);
-    return { blob, fileName, pageCount: totalPages };
-  } finally {
-    stage.remove();
-  }
 }
 
 function buildLedgerCardCellHtml(cell: {
@@ -728,6 +632,340 @@ function buildLedgerCardCellHtml(cell: {
   `;
 }
 
+function buildLedgerCardParts(params: GenerateLedgerCardPdfParams) {
+  const {
+    customer,
+    transactions,
+    style = 'traditional',
+    customFooter = DEFAULT_FOOTER,
+    billingInfo,
+  } = params;
+
+  const clientName = customer?.name || transactions[0]?.customerName || 'Client';
+  const todayIso = getLocalIsoDate();
+  const dateLabel = new Date().toLocaleDateString('en-IN', { dateStyle: 'medium' });
+  const baseSlug = sanitizeFileNamePart(clientName);
+  const billSlug = billingInfo?.billNo ? `_${sanitizeFileNamePart(billingInfo.billNo)}` : '';
+  const dupSlug = billingInfo?.isDuplicate ? '_DUPLICATE' : '';
+  const baseFileName = `Kathir_Ledger_${baseSlug}${billSlug}_${todayIso}${dupSlug}`;
+
+  const cuttingTxs = transactions.filter((t) => t.type === 'cutting');
+  const paymentTxs = transactions.filter((t) => t.type === 'payment');
+
+  const totalWeight = cuttingTxs.reduce((sum, t) => sum + (t.weight || 0), 0);
+  const totalCuttingCharge = billingInfo?.currentCharges ?? cuttingTxs.reduce((sum, t) => sum + t.amount, 0);
+  const totalPayments = billingInfo?.paymentsReceived ?? paymentTxs.reduce((sum, t) => sum + Math.abs(t.amount), 0);
+
+  const rates = Array.from(new Set(cuttingTxs.map((t) => t.rate).filter(Boolean)));
+  const rateDisplay = rates.length === 1 ? String(rates[0]) : rates.length > 1 ? 'Var' : '15';
+
+  const grandTotal = billingInfo?.totalPayable ?? customer?.balance ?? totalCuttingCharge - totalPayments;
+  const oldBalance = billingInfo?.oldBalance ?? grandTotal - (totalCuttingCharge - totalPayments);
+
+  const headerHtml = buildKathirHeaderHtml(params, false);
+  const clientStripHtml = buildClientStripHtml(
+    clientName,
+    customer?.phone,
+    dateLabel,
+    style === 'modern' ? 'Account Statement' : undefined,
+    billingInfo
+  );
+
+  const paymentItemsHtml = paymentTxs
+    .map(
+      (tx) => `
+      <div style="display: flex; justify-content: space-between; gap: 10px; font-size: 11.5px; padding: 2px 0; color: #166534; font-family: ${PDF_FONT_SANS};">
+        <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">&bull; ${escapeHtml(new Date(tx.createdAt).toLocaleDateString('en-IN'))} (${escapeHtml(tx.note || 'Cash')}):</span>
+        <strong style="flex-shrink: 0;">-₹${Math.abs(tx.amount).toLocaleString('en-IN')}</strong>
+      </div>
+    `
+    )
+    .join('');
+
+  const paymentsBoxHtml =
+    paymentTxs.length > 0
+      ? `
+      <div style="background-color: #f0f7f4; padding: 10px 12px; border-radius: 12px; border: 1.5px solid #bbf7d0; flex: 1; min-width: 240px; max-width: 390px;">
+        <div style="font-weight: 800; color: #146c43; margin-bottom: 5px; font-size: 12.5px; font-family: ${PDF_FONT_SANS};">Payments Received (${paymentTxs.length}):</div>
+        <div style="${paymentTxs.length > 6 ? 'display: grid; grid-template-columns: 1fr 1fr; column-gap: 12px;' : ''}">
+          ${paymentItemsHtml}
+        </div>
+      </div>
+    `
+      : '<div></div>';
+
+  const totalsSectionHtml = `
+    <div style="border-top: 2px dashed #a3c1ad; padding-top: 12px; margin-top: 10px; display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; font-family: ${PDF_FONT_SANS};">
+      ${paymentsBoxHtml}
+      <div style="min-width: 270px; background-color: #ffffff; border: 2px solid #a3c1ad; border-radius: 14px; padding: 12px 14px; box-sizing: border-box; margin-left: auto;">
+        <div style="display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 5px; color: #334155;">
+          <span>Total Weight:</span>
+          <strong style="font-size: 14.5px; color: #0f172a;">${totalWeight.toFixed(2)} kg</strong>
+        </div>
+        <div style="display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 5px; color: #334155;">
+          <span>Current Bill (${totalWeight.toFixed(1)} × ₹${escapeHtml(rateDisplay)}):</span>
+          <strong style="color: #0f172a;">₹${totalCuttingCharge.toLocaleString('en-IN')}</strong>
+        </div>
+        ${
+          oldBalance !== 0
+            ? `
+          <div style="display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 5px; color: #334155;">
+            <span>Old Balance:</span>
+            <strong style="color: ${oldBalance < 0 ? '#166534' : '#0f172a'};">${oldBalance < 0 ? '-₹' : '₹'}${Math.abs(oldBalance).toLocaleString('en-IN')}</strong>
+          </div>
+        `
+            : ''
+        }
+        ${
+          totalPayments > 0
+            ? `
+          <div style="display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 5px; color: #166534;">
+            <span>Less Payments:</span>
+            <strong>-₹${totalPayments.toLocaleString('en-IN')}</strong>
+          </div>
+        `
+            : ''
+        }
+        <div style="border-top: 2px solid #002a54; padding-top: 7px; margin-top: 7px; display: flex; justify-content: space-between; font-size: 16px; font-weight: 900; border-bottom: 4px double #002a54; padding-bottom: 4px; color: #002a54;">
+          <span>${billingInfo ? 'TOTAL PAYABLE:' : 'GRAND TOTAL:'}</span>
+          <span>${grandTotal < 0 ? '-₹' : '₹'}${Math.abs(grandTotal).toLocaleString('en-IN')}</span>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const rowBlocks: string[] = [];
+
+  if (style === 'traditional') {
+    let cellCount = 0;
+    const cardHtmlItems: string[] = [];
+
+    cuttingTxs.forEach((tx) => {
+      const d = new Date(tx.createdAt);
+      const dateStr = `${d.getDate()}/${d.getMonth() + 1}`;
+
+      if (tx.batchItems && tx.batchItems.length > 0) {
+        tx.batchItems.forEach((item, sidx) => {
+          cellCount++;
+          const weightStr = item.weight ? item.weight.toFixed(1) : '0.0';
+          const measurementStr = item.measurement || tx.specification || '-';
+          const rateStr = item.rate || tx.rate || 0;
+          const isPaid = isBatchItemPaid(item, tx);
+          cardHtmlItems.push(
+            buildLedgerCardCellHtml({
+              index: cellCount,
+              dateStr,
+              rollLabel: `(R${sidx + 1})`,
+              weightStr,
+              rateStr,
+              measurementStr,
+              isPaid,
+            })
+          );
+        });
+      } else {
+        cellCount++;
+        const weightStr = tx.weight ? tx.weight.toFixed(1) : '0.0';
+        const measurementStr = tx.specification || '-';
+        const isPaid = isEntryPaid(tx);
+        cardHtmlItems.push(
+          buildLedgerCardCellHtml({
+            index: cellCount,
+            dateStr,
+            weightStr,
+            rateStr: tx.rate || 0,
+            measurementStr,
+            isPaid,
+          })
+        );
+      }
+    });
+
+    if (cardHtmlItems.length === 0) {
+      rowBlocks.push(`
+        <div style="text-align: center; padding: 28px 12px; border: 1.5px dashed #a3c1ad; border-radius: 12px; color: #64748b; font-family: ${PDF_FONT_SANS}; font-size: 13px; margin-bottom: 10px;">
+          No cutting entries in this ledger period.
+        </div>
+      `);
+    } else {
+      const COLS = 5;
+      for (let i = 0; i < cardHtmlItems.length; i += COLS) {
+        const slice = cardHtmlItems.slice(i, i + COLS);
+        const fillers = Array.from({ length: COLS - slice.length })
+          .map(() => '<div></div>')
+          .join('');
+        rowBlocks.push(`
+          <div style="display: grid; grid-template-columns: repeat(${COLS}, 1fr); gap: 8px; margin-bottom: 8px;">
+            ${slice.join('')}
+            ${fillers}
+          </div>
+        `);
+      }
+    }
+  } else {
+    rowBlocks.push(`
+      <div style="display: flex; justify-content: space-between; align-items: center; padding: 7px 10px; background-color: #eef5f0; border: 1px solid #a3c1ad; border-radius: 8px; font-family: ${PDF_FONT_SANS}; font-size: 10.5px; font-weight: 800; color: #002a54; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 6px;">
+        <span>Date & Description</span>
+        <span>Amount</span>
+      </div>
+    `);
+
+    if (transactions.length === 0) {
+      rowBlocks.push(`
+        <div style="text-align: center; padding: 24px 12px; color: #64748b; font-family: ${PDF_FONT_SANS}; font-size: 12.5px;">
+          No transactions recorded.
+        </div>
+      `);
+    } else {
+      transactions.forEach((tx) => {
+        const isCutting = tx.type === 'cutting';
+        const isTxPaid = isCutting && isEntryPaid(tx);
+        const txDate = new Date(tx.createdAt).toLocaleDateString('en-IN', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+        });
+        const detailLine = isCutting
+          ? `${tx.weight?.toFixed(2) || '0.00'} kg @ ₹${tx.rate || 0}/kg${tx.specification ? ` • Spec: ${tx.specification}` : ''}`
+          : tx.note || 'Cash / UPI Payment';
+        const rowBoxStyle = isTxPaid
+          ? 'background-color: #ecfdf5; border: 1px solid #a7f3d0; border-left: 4px solid #059669; border-radius: 8px;'
+          : 'background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px;';
+
+        rowBlocks.push(`
+          <div style="${rowBoxStyle} padding: 8px 10px; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; gap: 12px; font-family: ${PDF_FONT_SANS};">
+            <div style="min-width: 0;">
+              <div style="font-size: 12.5px; font-weight: 800; color: #0f172a;">
+                ${escapeHtml(isCutting ? `${tx.fabricType || 'Fine'} Cutting` : 'Payment Received')}
+                <span style="font-weight: 600; color: #64748b; font-size: 11px; margin-left: 6px;">${escapeHtml(txDate)}</span>
+              </div>
+              <div style="font-size: 11px; color: #475569; margin-top: 2px;">${escapeHtml(detailLine)}</div>
+            </div>
+            <div style="text-align: right; flex-shrink: 0; font-size: 13.5px; font-weight: 900; color: ${isCutting ? '#0f172a' : '#15803d'};">
+              <span>${isCutting ? `₹${tx.amount.toLocaleString('en-IN')}` : `-₹${Math.abs(tx.amount).toLocaleString('en-IN')}`}</span>
+              ${isTxPaid ? `<span style="margin-left: 6px;">${buildPaidChipHtml(false)}</span>` : ''}
+            </div>
+          </div>
+        `);
+      });
+    }
+  }
+
+  return {
+    baseFileName,
+    customFooter,
+    headerHtml,
+    clientStripHtml,
+    totalsSectionHtml,
+    rowBlocks,
+  };
+}
+
+export async function generateLedgerCardPdf(
+  params: GenerateLedgerCardPdfParams
+): Promise<GeneratedPdfResult> {
+  const parts = buildLedgerCardParts(params);
+  const fileName = `${parts.baseFileName}.pdf`;
+
+  const host = createIsolatedRenderHost(PAGE_WIDTH_PX);
+  try {
+    const innerWidth = PAGE_WIDTH_PX - 46; // 20px*2 padding + 3px*2 border
+    const sampleFooterHtml = buildPageFooterHtml(parts.customFooter, 1, 1);
+
+    const headerH = measureHtmlHeight(host, parts.headerHtml, innerWidth);
+    const clientStripH = measureHtmlHeight(host, parts.clientStripHtml, innerWidth);
+    const footerH = measureHtmlHeight(host, sampleFooterHtml, innerWidth);
+    const totalsH = measureHtmlHeight(host, parts.totalsSectionHtml, innerWidth);
+    const pageInnerTotalH = PAGE_HEIGHT_PX - 42;
+    const availableBodyH = Math.max(260, pageInnerTotalH - headerH - clientStripH - footerH - 14);
+
+    const rowHeights = parts.rowBlocks.map((html) => measureHtmlHeight(host, html, innerWidth));
+
+    const pagesContent: { bodyHtml: string; includeTotals: boolean }[] = [];
+    let currentRows: string[] = [];
+    let currentUsedH = 0;
+
+    for (let i = 0; i < parts.rowBlocks.length; i++) {
+      const h = rowHeights[i];
+      if (currentRows.length > 0 && currentUsedH + h > availableBodyH) {
+        pagesContent.push({ bodyHtml: currentRows.join(''), includeTotals: false });
+        currentRows = [];
+        currentUsedH = 0;
+      }
+      currentRows.push(parts.rowBlocks[i]);
+      currentUsedH += h;
+    }
+
+    if (currentRows.length === 0) {
+      pagesContent.push({ bodyHtml: '', includeTotals: true });
+    } else if (currentUsedH + totalsH <= availableBodyH) {
+      pagesContent.push({ bodyHtml: currentRows.join(''), includeTotals: true });
+    } else {
+      pagesContent.push({ bodyHtml: currentRows.join(''), includeTotals: false });
+      pagesContent.push({ bodyHtml: '', includeTotals: true });
+    }
+
+    const totalPages = pagesContent.length;
+    const pageHtmlList = pagesContent.map((pg, idx) =>
+      wrapA4Page(`
+        ${parts.headerHtml}
+        ${parts.clientStripHtml}
+        <div style="flex: 1; display: flex; flex-direction: column;">
+          <div>${pg.bodyHtml}</div>
+          ${pg.includeTotals ? parts.totalsSectionHtml : ''}
+        </div>
+        ${buildPageFooterHtml(parts.customFooter, idx + 1, totalPages)}
+      `)
+    );
+
+    const blob = await renderPagesToPdfBlob(host, pageHtmlList, 0.85);
+    return { blob, fileName, pageCount: totalPages };
+  } finally {
+    host.cleanup();
+  }
+}
+
+/**
+ * Generates a single continuous high-resolution JPEG image of the ledger card
+ * (ideal for customers who prefer viewing bills directly as photos on WhatsApp).
+ */
+export async function generateLedgerCardImage(
+  params: GenerateLedgerCardPdfParams
+): Promise<GeneratedImageResult> {
+  const parts = buildLedgerCardParts(params);
+  const fileName = `${parts.baseFileName}.jpg`;
+
+  const host = createIsolatedRenderHost(PAGE_WIDTH_PX);
+  try {
+    const cardHtml = wrapA4Page(
+      `
+      ${parts.headerHtml}
+      ${parts.clientStripHtml}
+      <div style="display: flex; flex-direction: column;">
+        <div>${parts.rowBlocks.join('')}</div>
+        ${parts.totalsSectionHtml}
+      </div>
+      <div style="margin-top: 14px;">
+        ${buildPageFooterHtml(parts.customFooter)}
+      </div>
+    `,
+      false
+    );
+
+    const canvas = await captureElementCanvas(host, cardHtml, PAGE_WIDTH_PX, 2, true);
+    const { blob, dataUrl } = await canvasToBlob(canvas, 'image/jpeg', 0.9);
+    return {
+      blob,
+      fileName,
+      dataUrl,
+      width: canvas.width,
+      height: canvas.height,
+    };
+  } finally {
+    host.cleanup();
+  }
+}
+
 export async function generateSingleSlipPdf(
   params: GenerateSlipPdfParams
 ): Promise<GeneratedPdfResult> {
@@ -748,7 +986,7 @@ export async function generateSingleSlipPdf(
   });
   const fileName = `Kathir_Slip_${sanitizeFileNamePart(clientName)}_${slipDateIso}.pdf`;
 
-  const stage = createOffscreenStage();
+  const host = createIsolatedRenderHost(PAGE_WIDTH_PX);
   try {
     const innerWidth = PAGE_WIDTH_PX - 46;
     const headerHtml = buildKathirHeaderHtml(params, false);
@@ -760,9 +998,9 @@ export async function generateSingleSlipPdf(
     );
     const sampleFooterHtml = buildPageFooterHtml(customFooter, 1, 1);
 
-    const headerH = measureHtmlHeight(stage, headerHtml, innerWidth);
-    const clientStripH = measureHtmlHeight(stage, clientStripHtml, innerWidth);
-    const footerH = measureHtmlHeight(stage, sampleFooterHtml, innerWidth);
+    const headerH = measureHtmlHeight(host, headerHtml, innerWidth);
+    const clientStripH = measureHtmlHeight(host, clientStripHtml, innerWidth);
+    const footerH = measureHtmlHeight(host, sampleFooterHtml, innerWidth);
     const availableBodyH = Math.max(260, PAGE_HEIGHT_PX - 42 - headerH - clientStripH - footerH - 14);
 
     const slipBlocks = transactions.map((tx) => {
@@ -873,9 +1111,8 @@ export async function generateSingleSlipPdf(
       `;
     });
 
-    const blockHeights = slipBlocks.map((html) => measureHtmlHeight(stage, html, innerWidth));
+    const blockHeights = slipBlocks.map((html) => measureHtmlHeight(host, html, innerWidth));
 
-    // Summary box if customer balance is present
     const balanceBoxHtml = customer
       ? `
       <div style="margin-top: 8px; padding: 12px 16px; background-color: #ffffff; border: 2px solid #002a54; border-radius: 12px; display: flex; justify-content: space-between; align-items: center; font-family: ${PDF_FONT_SANS};">
@@ -884,7 +1121,7 @@ export async function generateSingleSlipPdf(
       </div>
     `
       : '';
-    const balanceBoxH = balanceBoxHtml ? measureHtmlHeight(stage, balanceBoxHtml, innerWidth) : 0;
+    const balanceBoxH = balanceBoxHtml ? measureHtmlHeight(host, balanceBoxHtml, innerWidth) : 0;
 
     const pages: { bodyHtml: string; includeBalance: boolean }[] = [];
     let currentBlocks: string[] = [];
@@ -923,10 +1160,10 @@ export async function generateSingleSlipPdf(
       `)
     );
 
-    const blob = await renderPagesToPdfBlob(stage, pageHtmlList, 0.85);
+    const blob = await renderPagesToPdfBlob(host, pageHtmlList, 0.85);
     return { blob, fileName, pageCount: totalPages };
   } finally {
-    stage.remove();
+    host.cleanup();
   }
 }
 
@@ -947,7 +1184,7 @@ export async function generateDailySummaryPdf(
 
   const fileName = `Kathir_Daily_Summary_${sanitizeFileNamePart(selectedDate, getLocalIsoDate())}.pdf`;
 
-  const stage = createOffscreenStage();
+  const host = createIsolatedRenderHost(PAGE_WIDTH_PX);
   try {
     const innerWidth = PAGE_WIDTH_PX - 46;
     const headerHtml = buildKathirHeaderHtml(params, true);
@@ -965,9 +1202,9 @@ export async function generateDailySummaryPdf(
     `;
     const sampleFooterHtml = buildPageFooterHtml(customFooter, 1, 1);
 
-    const headerH = measureHtmlHeight(stage, headerHtml, innerWidth);
-    const subBannerH = measureHtmlHeight(stage, subBannerHtml, innerWidth);
-    const footerH = measureHtmlHeight(stage, sampleFooterHtml, innerWidth);
+    const headerH = measureHtmlHeight(host, headerHtml, innerWidth);
+    const subBannerH = measureHtmlHeight(host, subBannerHtml, innerWidth);
+    const footerH = measureHtmlHeight(host, sampleFooterHtml, innerWidth);
     const availableBodyH = Math.max(260, PAGE_HEIGHT_PX - 42 - headerH - subBannerH - footerH - 14);
 
     const kpiStripHtml = `
@@ -995,7 +1232,6 @@ export async function generateDailySummaryPdf(
       </div>
     `;
 
-    // Build atomic row units so even a client with many entries never gets cut in half across pages
     const blocks: string[] = [kpiStripHtml];
 
     if (clientSummaries.length === 0) {
@@ -1006,7 +1242,6 @@ export async function generateDailySummaryPdf(
       `);
     } else {
       clientSummaries.forEach((client) => {
-        // Client header strip
         blocks.push(`
           <div style="margin-top: 6px; margin-bottom: 4px; padding: 7px 10px; background-color: #eef5f0; border: 1.5px solid #a3c1ad; border-radius: 8px; display: flex; justify-content: space-between; align-items: center; font-family: ${PDF_FONT_SANS};">
             <div style="font-size: 13px; font-weight: 900; color: #002a54;">${escapeHtml(client.customerName)}</div>
@@ -1048,7 +1283,7 @@ export async function generateDailySummaryPdf(
       });
     }
 
-    const blockHeights = blocks.map((html) => measureHtmlHeight(stage, html, innerWidth));
+    const blockHeights = blocks.map((html) => measureHtmlHeight(host, html, innerWidth));
 
     const pages: string[] = [];
     let currentBlocks: string[] = [];
@@ -1078,10 +1313,10 @@ export async function generateDailySummaryPdf(
       `)
     );
 
-    const blob = await renderPagesToPdfBlob(stage, pageHtmlList, 0.85);
+    const blob = await renderPagesToPdfBlob(host, pageHtmlList, 0.85);
     return { blob, fileName, pageCount: totalPages };
   } finally {
-    stage.remove();
+    host.cleanup();
   }
 }
 

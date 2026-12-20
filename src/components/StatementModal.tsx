@@ -1,14 +1,23 @@
 import React, { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Printer, Share2, Copy, Check, FileText, DownloadCloud, AlertTriangle, Loader2, MoreVertical, RotateCcw } from 'lucide-react';
-import { Customer, Transaction } from '../types';
+import { X, Printer, Share2, Copy, Check, FileText, DownloadCloud, AlertTriangle, Loader2, MoreVertical, RotateCcw, Lock, Image as ImageIcon } from 'lucide-react';
+import { Customer, SentBill, Transaction } from '../types';
 import { isEntryPaid, PAID_CHIP_CLASS, PAID_PRINT_CHIP_HTML, PAID_SURFACE_CLASS } from '../lib/paidStatus';
 import {
+  generateLedgerCardImage,
   generateLedgerCardPdf,
+  GeneratedImageResult,
   shareOrDownloadPdf,
   triggerBlobDownload,
   ShowToastFn,
 } from '../lib/pdfGenerator';
+import ImageSharePreviewModal from './ImageSharePreviewModal';
+import {
+  computeCustomerBillingDraft,
+  formatBillPeriod,
+  generateNextBillNo,
+} from '../lib/billing';
+import { DuplicateBillWarningModal, MarkBillSentModal, OwnerPinModal } from './BillProtectionModals';
 
 interface StatementModalProps {
   isOpen: boolean;
@@ -16,6 +25,10 @@ interface StatementModalProps {
   customer?: Customer | null;
   customers?: Customer[];
   transactions: Transaction[];
+  sentBills?: SentBill[];
+  isOwner?: boolean;
+  ownerPasscode?: string;
+  onCreateSentBill?: (draft: Omit<SentBill, 'id' | 'sentAt' | 'sentBy' | 'updatedAt' | 'status'>) => SentBill | void;
   onTriggerPrintPreview?: (type: 'slip' | 'statement' | 'bulk-slips', customer: Customer | null, transactions: Transaction[]) => void;
   showToast?: ShowToastFn;
 }
@@ -26,15 +39,31 @@ export default function StatementModal({
   customer, 
   customers, 
   transactions,
+  sentBills = [],
+  isOwner = false,
+  ownerPasscode = '1234',
+  onCreateSentBill,
   onTriggerPrintPreview,
   showToast
 }: StatementModalProps) {
   const [copied, setCopied] = useState(false);
   const [copiedText, setCopiedText] = useState('Copy Statement');
   const [activeCustomerId, setActiveCustomerId] = useState<string>(customer?.id || (customers && customers[0]?.id) || '');
-  const [pdfBusy, setPdfBusy] = useState<null | 'download' | 'share'>(null);
-  const [pdfError, setPdfError] = useState<{ action: 'download' | 'share'; message: string } | null>(null);
+  const [pdfBusy, setPdfBusy] = useState<null | 'download' | 'share' | 'image'>(null);
+  const [pdfError, setPdfError] = useState<{ action: 'download' | 'share' | 'image'; message: string } | null>(null);
+  const [imagePreviewState, setImagePreviewState] = useState<null | {
+    image: GeneratedImageResult;
+    isDuplicate: boolean;
+    shareText: string;
+  }>(null);
   const [showAdvancedMenu, setShowAdvancedMenu] = useState(false);
+  const [unbilledOnly, setUnbilledOnly] = useState(true);
+  const [isMarkSentOpen, setIsMarkSentOpen] = useState(false);
+  const [duplicateAction, setDuplicateAction] = useState<null | 'download' | 'share' | 'whatsapp' | 'image'>(null);
+  const [ownerPinModal, setOwnerPinModal] = useState<{ isOpen: boolean; onVerified: () => void }>({
+    isOpen: false,
+    onVerified: () => {},
+  });
 
   const activeCustomer = useMemo(() => {
     const targetId = customer?.id || activeCustomerId;
@@ -45,12 +74,20 @@ export default function StatementModal({
     return null;
   }, [customer, customers, activeCustomerId]);
 
+  const billingDraft = useMemo(() => {
+    if (!activeCustomer) return null;
+    return computeCustomerBillingDraft(activeCustomer, transactions, sentBills, {
+      unbilledOnly,
+    });
+  }, [activeCustomer, transactions, sentBills, unbilledOnly]);
+
+  const nextBillNo = useMemo(() => generateNextBillNo(sentBills), [sentBills]);
+
   const customerTx = useMemo(() => {
-    if (!activeCustomer) return [];
-    return transactions
-      .filter(t => t.customerId === activeCustomer.id)
+    if (!activeCustomer || !billingDraft) return [];
+    return [...billingDraft.draftTransactions]
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-  }, [transactions, activeCustomer]);
+  }, [activeCustomer, billingDraft]);
 
   const stats = useMemo(() => {
     let totalKgs = 0;
@@ -72,15 +109,20 @@ export default function StatementModal({
   if (!isOpen) return null;
 
   // Formatted string to send to WhatsApp or copy
-  const getWhatsAppText = () => {
-    if (!activeCustomer) return '';
-    let text = `*RIB-CUTTING LEDGER STATEMENT*\n`;
+  const getWhatsAppText = (isDuplicate = false) => {
+    if (!activeCustomer || !billingDraft) return '';
+    let text = `*KATHIR RIB CUTTING - BILL STATEMENT*\n`;
+    if (isDuplicate) {
+      text += `*DUPLICATE COPY — FOR REFERENCE ONLY*\n`;
+    }
     text += `------------------------------------\n`;
     text += `*Client:* ${activeCustomer.name}\n`;
+    text += `*Bill No:* ${isDuplicate && billingDraft.overlappingBills[0] ? billingDraft.overlappingBills[0].billNo : nextBillNo}\n`;
+    text += `*Period:* ${formatBillPeriod(billingDraft.effectiveStartDate, billingDraft.effectiveEndDate)}\n`;
     text += `*Phone:* ${activeCustomer.phone}\n`;
     text += `*Date:* ${new Date().toLocaleDateString('en-IN')}\n`;
     text += `------------------------------------\n\n`;
-    text += `*RECENT TRANSACTIONS:*\n`;
+    text += `*CUTTING & PAYMENT ENTRIES:*\n`;
 
     customerTx.slice(0, 10).forEach(tx => {
       const date = new Date(tx.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
@@ -95,10 +137,15 @@ export default function StatementModal({
     text += `\n------------------------------------\n`;
     text += `*SUMMARY:*\n`;
     text += `• Total Fabric Cut: ${stats.totalKgs.toFixed(2)} kg\n`;
-    text += `• Total Billed Amount: ₹${stats.totalBilled.toLocaleString()}\n`;
-    text += `• Total Payments Made: ₹${stats.totalPaid.toLocaleString()}\n`;
+    if (billingDraft.oldBalance !== 0) {
+      text += `• Old Balance: ${billingDraft.oldBalance < 0 ? '-₹' : '₹'}${Math.abs(billingDraft.oldBalance).toLocaleString()}\n`;
+    }
+    text += `• Current Bill: ₹${stats.totalBilled.toLocaleString()}\n`;
+    if (stats.totalPaid > 0) {
+      text += `• Less Payments: -₹${stats.totalPaid.toLocaleString()}\n`;
+    }
     text += `------------------------------------\n`;
-    text += `*NET OUTSTANDING: ₹${activeCustomer.balance.toLocaleString()}*\n`;
+    text += `*TOTAL PAYABLE: ${billingDraft.totalPayable < 0 ? '-₹' : '₹'}${Math.abs(billingDraft.totalPayable).toLocaleString()}*\n`;
     text += `------------------------------------\n`;
     text += `_Please clear outstanding dues early. Thank you!_`;
     return text;
@@ -114,10 +161,17 @@ export default function StatementModal({
     }, 2000);
   };
 
-  const handleWhatsAppShare = () => {
+  const handleWhatsAppShare = (isDuplicate = false) => {
     if (!activeCustomer) return;
-    const text = encodeURIComponent(getWhatsAppText());
+    if (!isDuplicate && billingDraft?.hasOverlap) {
+      setDuplicateAction('whatsapp');
+      return;
+    }
+    const text = encodeURIComponent(getWhatsAppText(isDuplicate));
     window.open(`https://wa.me/${activeCustomer.phone}?text=${text}`, '_blank');
+    if (!isDuplicate && billingDraft && billingDraft.draftCuttingTxs.length > 0 && onCreateSentBill) {
+      setIsMarkSentOpen(true);
+    }
   };
 
   const handlePrint = () => {
@@ -128,8 +182,12 @@ export default function StatementModal({
     }
   };
 
-  const handleDownloadPdf = async () => {
+  const handleDownloadPdf = async (isDuplicate = false) => {
     if (!activeCustomer || pdfBusy) return;
+    if (!isDuplicate && billingDraft?.hasOverlap) {
+      setDuplicateAction('download');
+      return;
+    }
     setPdfError(null);
     setPdfBusy('download');
     try {
@@ -138,16 +196,31 @@ export default function StatementModal({
         transactions: customerTx,
         style: 'traditional',
         documentKind: 'statement',
+        billingInfo: billingDraft
+          ? {
+              billNo: isDuplicate ? billingDraft.overlappingBills[0]?.billNo : nextBillNo,
+              periodLabel: formatBillPeriod(billingDraft.effectiveStartDate, billingDraft.effectiveEndDate),
+              oldBalance: billingDraft.oldBalance,
+              currentCharges: billingDraft.currentCharges,
+              paymentsReceived: billingDraft.paymentsReceived,
+              totalPayable: billingDraft.totalPayable,
+              isDuplicate,
+            }
+          : undefined,
       });
       triggerBlobDownload(blob, fileName);
-      showToast?.(`PDF downloaded: ${fileName}`, 'success');
+      showToast?.(isDuplicate ? `Duplicate PDF downloaded: ${fileName}` : `PDF downloaded: ${fileName}`, 'success');
+      if (!isDuplicate && billingDraft && billingDraft.draftCuttingTxs.length > 0 && onCreateSentBill) {
+        setIsMarkSentOpen(true);
+      }
     } catch (err: any) {
+      console.error('Statement PDF download error:', err);
       const msg = err?.message || 'Could not generate PDF.';
       setPdfError({ action: 'download', message: msg });
-      showToast?.('Failed to generate statement PDF.', 'error', {
+      showToast?.(`Failed to generate statement PDF: ${msg}`, 'error', {
         label: 'Retry',
         onClick: () => {
-          void handleDownloadPdf();
+          void handleDownloadPdf(isDuplicate);
         },
       });
     } finally {
@@ -155,8 +228,12 @@ export default function StatementModal({
     }
   };
 
-  const handleSharePdf = async () => {
+  const handleSharePdf = async (isDuplicate = false) => {
     if (!activeCustomer || pdfBusy) return;
+    if (!isDuplicate && billingDraft?.hasOverlap) {
+      setDuplicateAction('share');
+      return;
+    }
     setPdfError(null);
     setPdfBusy('share');
     try {
@@ -165,8 +242,21 @@ export default function StatementModal({
         transactions: customerTx,
         style: 'traditional',
         documentKind: 'statement',
+        billingInfo: billingDraft
+          ? {
+              billNo: isDuplicate ? billingDraft.overlappingBills[0]?.billNo : nextBillNo,
+              periodLabel: formatBillPeriod(billingDraft.effectiveStartDate, billingDraft.effectiveEndDate),
+              oldBalance: billingDraft.oldBalance,
+              currentCharges: billingDraft.currentCharges,
+              paymentsReceived: billingDraft.paymentsReceived,
+              totalPayable: billingDraft.totalPayable,
+              isDuplicate,
+            }
+          : undefined,
       });
-      const shareText = `Ledger statement from Kathir Rib Cutting - ${activeCustomer.name}`;
+      const shareText = isDuplicate
+        ? `DUPLICATE COPY - Kathir Rib Cutting - ${activeCustomer.name}`
+        : `Bill ${nextBillNo} from Kathir Rib Cutting - ${activeCustomer.name}`;
       const result = await shareOrDownloadPdf(blob, fileName, {
         shareTitle: fileName,
         shareText,
@@ -184,17 +274,95 @@ export default function StatementModal({
             : undefined
         );
       }
+      if (!isDuplicate && billingDraft && billingDraft.draftCuttingTxs.length > 0 && onCreateSentBill) {
+        setIsMarkSentOpen(true);
+      }
     } catch (err: any) {
+      console.error('Statement PDF share error:', err);
       const msg = err?.message || 'Could not prepare PDF for sharing.';
       setPdfError({ action: 'share', message: msg });
-      showToast?.('Failed to share statement PDF.', 'error', {
+      showToast?.(`Failed to share statement PDF: ${msg}`, 'error', {
         label: 'Retry',
         onClick: () => {
-          void handleSharePdf();
+          void handleSharePdf(isDuplicate);
         },
       });
     } finally {
       setPdfBusy(null);
+    }
+  };
+
+  const handleShareImage = async (isDuplicate = false) => {
+    if (!activeCustomer || pdfBusy) return;
+    if (!isDuplicate && billingDraft?.hasOverlap) {
+      setDuplicateAction('image');
+      return;
+    }
+    setPdfError(null);
+    setPdfBusy('image');
+    try {
+      const image = await generateLedgerCardImage({
+        customer: activeCustomer,
+        transactions: customerTx,
+        style: 'traditional',
+        documentKind: 'statement',
+        billingInfo: billingDraft
+          ? {
+              billNo: isDuplicate ? billingDraft.overlappingBills[0]?.billNo : nextBillNo,
+              periodLabel: formatBillPeriod(billingDraft.effectiveStartDate, billingDraft.effectiveEndDate),
+              oldBalance: billingDraft.oldBalance,
+              currentCharges: billingDraft.currentCharges,
+              paymentsReceived: billingDraft.paymentsReceived,
+              totalPayable: billingDraft.totalPayable,
+              isDuplicate,
+            }
+          : undefined,
+      });
+      const shareText = isDuplicate
+        ? `DUPLICATE COPY - Kathir Rib Cutting - ${activeCustomer.name}`
+        : `Bill ${nextBillNo} from Kathir Rib Cutting - ${activeCustomer.name}`;
+      setImagePreviewState({ image, isDuplicate, shareText });
+    } catch (err: any) {
+      console.error('Statement image error:', err);
+      const msg = err?.message || 'Could not prepare bill image.';
+      setPdfError({ action: 'image', message: msg });
+      showToast?.(`Failed to prepare bill image: ${msg}`, 'error', {
+        label: 'Retry',
+        onClick: () => {
+          void handleShareImage(isDuplicate);
+        },
+      });
+    } finally {
+      setPdfBusy(null);
+    }
+  };
+
+  const handleConfirmMarkSent = (note: string) => {
+    if (!activeCustomer || !billingDraft || !onCreateSentBill) return;
+    if (billingDraft.draftCuttingTxs.length === 0) {
+      setIsMarkSentOpen(false);
+      return;
+    }
+    const created = onCreateSentBill({
+      billNo: nextBillNo,
+      customerId: activeCustomer.id,
+      customerName: activeCustomer.name,
+      startDate: billingDraft.effectiveStartDate,
+      endDate: billingDraft.effectiveEndDate,
+      entryIds: billingDraft.draftCuttingTxs.map(t => t.id),
+      paymentIds: billingDraft.draftPaymentTxs.map(t => t.id),
+      oldBalance: billingDraft.oldBalance,
+      currentCharges: billingDraft.currentCharges,
+      paymentsReceived: billingDraft.paymentsReceived,
+      totalPayable: billingDraft.totalPayable,
+      totalWeight: billingDraft.totalWeight,
+      previousBillId: billingDraft.previousBill?.id,
+      previousBillNo: billingDraft.previousBill?.billNo,
+      note: note || undefined,
+    });
+    setIsMarkSentOpen(false);
+    if (created && created.billNo) {
+      showToast?.(`Locked Bill ${created.billNo}. Balance carries forward as Old Balance.`, 'success');
     }
   };
 
@@ -277,17 +445,22 @@ export default function StatementModal({
           <span class="text-slate-500">Total Weight:</span>
           <span class="font-bold text-slate-900">${stats.totalKgs.toFixed(2)} kg</span>
         </div>
+        ${billingDraft && billingDraft.oldBalance !== 0 ? `
         <div class="flex justify-between">
-          <span class="text-slate-500">Total Billed:</span>
+          <span class="text-slate-500">Old Balance:</span>
+          <span class="font-bold text-slate-900">${billingDraft.oldBalance < 0 ? '-₹' : '₹'}${Math.abs(billingDraft.oldBalance).toLocaleString()}</span>
+        </div>` : ''}
+        <div class="flex justify-between">
+          <span class="text-slate-500">Current Bill:</span>
           <span class="font-bold text-slate-900">₹${stats.totalBilled.toLocaleString()}</span>
         </div>
         <div class="flex justify-between">
-          <span class="text-slate-500">Total Paid:</span>
-          <span class="font-bold text-green-700">₹${stats.totalPaid.toLocaleString()}</span>
+          <span class="text-slate-500">Less Payments:</span>
+          <span class="font-bold text-green-700">-₹${stats.totalPaid.toLocaleString()}</span>
         </div>
         <div class="flex justify-between border-t border-slate-300 pt-2 text-sm font-black text-slate-950">
-          <span>OUTSTANDING BAL:</span>
-          <span class="text-indigo-600">₹${activeCustomer.balance.toLocaleString()}</span>
+          <span>TOTAL PAYABLE:</span>
+          <span class="text-indigo-600">${billingDraft && billingDraft.totalPayable < 0 ? '-₹' : '₹'}${(billingDraft ? Math.abs(billingDraft.totalPayable) : Math.abs(activeCustomer.balance)).toLocaleString()}</span>
         </div>
       </div>
 
@@ -458,16 +631,29 @@ export default function StatementModal({
         {/* Scrollable Receipt Body */}
         <div className="p-6 overflow-y-auto space-y-4 flex-1 bg-slate-50 print:bg-white print:overflow-visible print:p-4">
           
-          {/* Iframe warning notice */}
-          <div className="bg-amber-50 border border-amber-200 p-3.5 rounded-2xl flex items-start gap-2.5 text-xs text-amber-800 print:hidden">
-            <AlertTriangle size={16} className="text-amber-600 shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <strong className="font-black uppercase tracking-wider block text-[10px]">Embedded Frame Mode</strong>
-              <p className="leading-relaxed text-[11px]">
-                Direct browser printing might be blocked inside this preview frame. For direct printing, click <strong>"Open in New Tab"</strong> at the top right, or use the <strong>Download Printable</strong> option below!
-              </p>
+          {/* Unbilled Only / Full History Toggle */}
+          {activeCustomer && billingDraft && (
+            <div className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-2xl px-3.5 py-2.5 text-xs print:hidden">
+              <div className="font-bold text-slate-700 truncate">
+                {unbilledOnly ? (
+                  <span>New Bill <strong className="font-mono text-indigo-600">{nextBillNo}</strong> (Unbilled + Old Balance)</span>
+                ) : (
+                  <span>All entries (includes billed history)</span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setUnbilledOnly(v => !v)}
+                className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider shrink-0 cursor-pointer border ${
+                  unbilledOnly
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : 'bg-slate-100 text-slate-700 border-slate-200'
+                }`}
+              >
+                {unbilledOnly ? 'Show All' : 'Unbilled Only'}
+              </button>
             </div>
-          </div>
+          )}
 
           {activeCustomer ? (
             /* Thermal Receipt Style Box */
@@ -490,6 +676,12 @@ export default function StatementModal({
                   <span className="text-slate-400">CUSTOMER:</span>
                   <span className="font-bold text-slate-950 uppercase">{activeCustomer.name}</span>
                 </div>
+                {unbilledOnly && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">BILL NO:</span>
+                    <span className="font-bold text-emerald-800">{nextBillNo}</span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span className="text-slate-400">PHONE:</span>
                   <span className="font-bold">{activeCustomer.phone}</span>
@@ -545,17 +737,27 @@ export default function StatementModal({
                   <span className="text-slate-500">Total Weight:</span>
                   <span className="font-bold text-slate-900">{stats.totalKgs.toFixed(2)} kg</span>
                 </div>
+                {billingDraft && billingDraft.oldBalance !== 0 && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Old Balance:</span>
+                    <span className="font-bold text-slate-900">
+                      {billingDraft.oldBalance < 0 ? '-₹' : '₹'}{Math.abs(billingDraft.oldBalance).toLocaleString()}
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Total Billed:</span>
+                  <span className="text-slate-500">Current Bill:</span>
                   <span className="font-bold text-slate-900">₹{stats.totalBilled.toLocaleString()}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Total Paid:</span>
-                  <span className="font-bold text-green-700">₹{stats.totalPaid.toLocaleString()}</span>
+                  <span className="text-slate-500">Less Payments:</span>
+                  <span className="font-bold text-green-700">-₹{stats.totalPaid.toLocaleString()}</span>
                 </div>
                 <div className="flex justify-between border-t border-slate-300 pt-2 text-sm font-black text-slate-950">
-                  <span>OUTSTANDING:</span>
-                  <span className="text-indigo-600">₹{activeCustomer.balance.toLocaleString()}</span>
+                  <span>TOTAL PAYABLE:</span>
+                  <span className="text-indigo-600">
+                    {activeCustomer.balance < 0 ? '-₹' : '₹'}{Math.abs(activeCustomer.balance).toLocaleString()}
+                  </span>
                 </div>
               </div>
 
@@ -576,7 +778,13 @@ export default function StatementModal({
               <span className="font-semibold truncate">{pdfError.message}</span>
               <button
                 type="button"
-                onClick={() => void (pdfError.action === 'share' ? handleSharePdf() : handleDownloadPdf())}
+                onClick={() =>
+                  void (pdfError.action === 'share'
+                    ? handleSharePdf()
+                    : pdfError.action === 'image'
+                      ? handleShareImage()
+                      : handleDownloadPdf())
+                }
                 className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold text-[11px] flex items-center gap-1 shrink-0 cursor-pointer"
               >
                 <RotateCcw size={11} /> Retry
@@ -584,25 +792,36 @@ export default function StatementModal({
             </div>
           )}
 
-          <div className="flex gap-2">
+          <div className="grid grid-cols-3 gap-2">
             <button
               type="button"
               onClick={() => void handleDownloadPdf()}
               disabled={!activeCustomer || pdfBusy !== null}
-              className="flex-1 py-3 px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-2xl font-bold flex items-center justify-center gap-1.5 transition-colors border-b-2 border-indigo-800 disabled:opacity-50 disabled:pointer-events-none text-xs cursor-pointer"
+              className="py-3 px-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-2xl font-bold flex items-center justify-center gap-1 transition-colors border-b-2 border-indigo-800 disabled:opacity-50 disabled:pointer-events-none text-[11px] cursor-pointer"
             >
-              {pdfBusy === 'download' ? <Loader2 size={15} className="animate-spin" /> : <DownloadCloud size={15} />}
-              <span>{pdfBusy === 'download' ? 'Preparing PDF...' : 'Download PDF'}</span>
+              {pdfBusy === 'download' ? <Loader2 size={14} className="animate-spin shrink-0" /> : <DownloadCloud size={14} className="shrink-0" />}
+              <span className="truncate">{pdfBusy === 'download' ? 'Preparing...' : 'Download PDF'}</span>
             </button>
 
             <button
               type="button"
               onClick={() => void handleSharePdf()}
               disabled={!activeCustomer || pdfBusy !== null}
-              className="flex-1 py-3 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl font-bold flex items-center justify-center gap-1.5 transition-colors border-b-2 border-emerald-800 disabled:opacity-50 disabled:pointer-events-none text-xs cursor-pointer"
+              className="py-3 px-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl font-bold flex items-center justify-center gap-1 transition-colors border-b-2 border-emerald-800 disabled:opacity-50 disabled:pointer-events-none text-[11px] cursor-pointer"
             >
-              {pdfBusy === 'share' ? <Loader2 size={15} className="animate-spin" /> : <Share2 size={15} />}
-              <span>{pdfBusy === 'share' ? 'Preparing PDF...' : 'Share PDF'}</span>
+              {pdfBusy === 'share' ? <Loader2 size={14} className="animate-spin shrink-0" /> : <Share2 size={14} className="shrink-0" />}
+              <span className="truncate">{pdfBusy === 'share' ? 'Preparing...' : 'Share PDF'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleShareImage()}
+              disabled={!activeCustomer || pdfBusy !== null}
+              className="py-3 px-2 bg-teal-600 hover:bg-teal-700 text-white rounded-2xl font-bold flex items-center justify-center gap-1 transition-colors border-b-2 border-teal-800 disabled:opacity-50 disabled:pointer-events-none text-[11px] cursor-pointer"
+              title="Easy-to-open bill photo for WhatsApp"
+            >
+              {pdfBusy === 'image' ? <Loader2 size={14} className="animate-spin shrink-0" /> : <ImageIcon size={14} className="shrink-0" />}
+              <span className="truncate">{pdfBusy === 'image' ? 'Preparing...' : 'Share Image'}</span>
             </button>
           </div>
 
@@ -619,13 +838,25 @@ export default function StatementModal({
 
             <button
               type="button"
-              onClick={handleWhatsAppShare}
+              onClick={() => handleWhatsAppShare(false)}
               disabled={!activeCustomer}
               className="flex-1 py-2.5 px-3 bg-green-50 hover:bg-green-100 border border-green-200 text-green-700 rounded-xl font-bold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 disabled:pointer-events-none text-[11px] cursor-pointer"
             >
               <Share2 size={14} />
               <span>WhatsApp Text</span>
             </button>
+
+            {onCreateSentBill && billingDraft && billingDraft.draftCuttingTxs.length > 0 && !billingDraft.hasOverlap && (
+              <button
+                type="button"
+                onClick={() => setIsMarkSentOpen(true)}
+                className="py-2.5 px-3 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold flex items-center justify-center gap-1.5 text-[11px] cursor-pointer"
+                title="Finalize and lock this bill"
+              >
+                <Lock size={13} />
+                <span>Lock</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -665,6 +896,90 @@ export default function StatementModal({
           </div>
         </div>
       </motion.div>
+
+      {billingDraft && activeCustomer && (
+        <MarkBillSentModal
+          isOpen={isMarkSentOpen}
+          onClose={() => setIsMarkSentOpen(false)}
+          onConfirm={handleConfirmMarkSent}
+          customerName={activeCustomer.name}
+          billNo={nextBillNo}
+          startDate={billingDraft.effectiveStartDate}
+          endDate={billingDraft.effectiveEndDate}
+          cuttingCount={billingDraft.draftCuttingTxs.length}
+          paymentCount={billingDraft.draftPaymentTxs.length}
+          oldBalance={billingDraft.oldBalance}
+          currentCharges={billingDraft.currentCharges}
+          paymentsReceived={billingDraft.paymentsReceived}
+          totalPayable={billingDraft.totalPayable}
+          totalWeight={billingDraft.totalWeight}
+        />
+      )}
+
+      {billingDraft && (
+        <DuplicateBillWarningModal
+          isOpen={duplicateAction !== null}
+          onClose={() => setDuplicateAction(null)}
+          overlappingBills={billingDraft.overlappingBills}
+          billedCountInRange={billingDraft.billedCountInSelected}
+          unbilledCountAvailable={billingDraft.allUnbilledCuttingTxs.length}
+          isOwner={isOwner}
+          onBillUnbilledOnly={() => {
+            setDuplicateAction(null);
+            setUnbilledOnly(true);
+            showToast?.('Switched to unbilled entries with Old Balance carried forward.', 'info');
+          }}
+          onResendDuplicate={() => {
+            const pending = duplicateAction;
+            setDuplicateAction(null);
+            if (!pending) return;
+            const runDup = () => {
+              if (pending === 'whatsapp') handleWhatsAppShare(true);
+              else if (pending === 'download') void handleDownloadPdf(true);
+              else if (pending === 'image') void handleShareImage(true);
+              else void handleSharePdf(true);
+            };
+            if (isOwner) runDup();
+            else setOwnerPinModal({ isOpen: true, onVerified: runDup });
+          }}
+        />
+      )}
+
+      <ImageSharePreviewModal
+        isOpen={imagePreviewState !== null}
+        onClose={() => setImagePreviewState(null)}
+        image={imagePreviewState?.image ?? null}
+        shareTitle={imagePreviewState?.image.fileName}
+        shareText={imagePreviewState?.shareText || ''}
+        customerPhone={activeCustomer?.phone}
+        customerName={activeCustomer?.name}
+        isDuplicate={Boolean(imagePreviewState?.isDuplicate)}
+        onAfterShare={() => {
+          if (
+            imagePreviewState &&
+            !imagePreviewState.isDuplicate &&
+            billingDraft &&
+            billingDraft.draftCuttingTxs.length > 0 &&
+            onCreateSentBill
+          ) {
+            setIsMarkSentOpen(true);
+          }
+        }}
+        showToast={showToast}
+      />
+
+      <OwnerPinModal
+        isOpen={ownerPinModal.isOpen}
+        onClose={() => setOwnerPinModal({ isOpen: false, onVerified: () => {} })}
+        onVerified={() => {
+          const cb = ownerPinModal.onVerified;
+          setOwnerPinModal({ isOpen: false, onVerified: () => {} });
+          cb();
+        }}
+        title="Owner PIN — Duplicate Copy"
+        description="Only the Owner can resend a previously sent bill stamped as DUPLICATE COPY."
+        ownerPasscode={ownerPasscode}
+      />
     </div>
   );
 }

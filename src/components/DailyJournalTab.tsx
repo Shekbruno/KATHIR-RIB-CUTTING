@@ -261,8 +261,10 @@ export default function DailyJournalTab({
       const { blob, fileName } = await generateDailySummaryPdf(buildDailySummaryPayload());
       triggerBlobDownload(blob, fileName);
       showToast(`Daily Summary PDF downloaded: ${fileName}`, 'success');
-    } catch {
-      showToast('Failed to generate Daily Summary PDF.', 'error', {
+    } catch (err: any) {
+      console.error('Daily summary PDF download error:', err);
+      const detail = err?.message ? ` (${err.message})` : '';
+      showToast(`Failed to generate Daily Summary PDF${detail}`, 'error', {
         label: 'Retry',
         onClick: () => {
           void handleDownloadDailyPdf();
@@ -288,8 +290,10 @@ export default function DailyJournalTab({
       } else if (result.mode === 'downloaded') {
         showToast('PDF saved. Attach it in WhatsApp.', 'info');
       }
-    } catch {
-      showToast('Failed to share Daily Summary PDF.', 'error', {
+    } catch (err: any) {
+      console.error('Daily summary PDF share error:', err);
+      const detail = err?.message ? ` (${err.message})` : '';
+      showToast(`Failed to share Daily Summary PDF${detail}`, 'error', {
         label: 'Retry',
         onClick: () => {
           void handleShareDailyPdf();

@@ -9,7 +9,7 @@ import {
 import { Customer, FabricRates, BatchItem, Transaction } from '../types';
 import { DEFAULT_INCH_MEASUREMENTS, DEFAULT_CM_MEASUREMENTS } from '../data';
 import RateSuggestionsModal from './RateSuggestionsModal';
-import { calculateMeasurementRate } from '../lib/pricingRules';
+import { calculateMeasurementRate, findCustomerPastRateByMeasurement } from '../lib/pricingRules';
 import { isEntryPaid, PAID_CHIP_CLASS, PAID_DARK_CARD_CLASS } from '../lib/paidStatus';
 
 const getFormattedLocalDateTime = (date: Date = new Date()) => {
@@ -167,6 +167,16 @@ export default function AdvancedBatchEntryPage({
       .sort((a, b) => new Date(b.lastDate).getTime() - new Date(a.lastDate).getTime())
       .slice(0, 6);
   }, [customerId, transactions]);
+
+  const pastMeasurementRate = React.useMemo(() => {
+    if (!customerId || !rollMeasurement.trim() || !transactions) return null;
+    return findCustomerPastRateByMeasurement(transactions, customerId, rollMeasurement);
+  }, [customerId, rollMeasurement, transactions]);
+
+  // Reset per-roll manual rate override when customer or measurement changes so the fetched past rate shows clearly
+  useEffect(() => {
+    setRollRate('');
+  }, [customerId, rollMeasurement]);
 
   const [ocrImage, setOcrImage] = useState<string | null>(null);
   const [isOcrLoading, setIsOcrLoading] = useState(false);
@@ -484,7 +494,8 @@ export default function AdvancedBatchEntryPage({
       return;
     }
 
-    const enteredRateNum = parseFloat(rollRate !== '' ? rollRate : commonRate);
+    const fallbackRollRate = pastMeasurementRate ? pastMeasurementRate.rate : (parseFloat(commonRate) || activeDefaultRate);
+    const enteredRateNum = rollRate !== '' ? parseFloat(rollRate) : fallbackRollRate;
     const finalRate = (!isNaN(enteredRateNum) && enteredRateNum > 0) ? enteredRateNum : activeDefaultRate;
     const finalMeas = rollMeasurement?.trim() || '24 inch';
 
@@ -1147,7 +1158,7 @@ export default function AdvancedBatchEntryPage({
                       💰 Rate
                     </div>
                     <div className="text-[9px] font-mono truncate opacity-90">
-                      ₹{rollRate !== '' ? rollRate : (commonRate || activeDefaultRate)}/kg
+                      ₹{rollRate !== '' ? rollRate : (pastMeasurementRate ? pastMeasurementRate.rate : (commonRate || activeDefaultRate))}/kg
                     </div>
                   </div>
                 </button>
@@ -1473,7 +1484,18 @@ export default function AdvancedBatchEntryPage({
                     <div className="flex items-center gap-1.5 bg-emerald-500/10 border border-emerald-500/20 px-3 py-1 rounded-xl">
                       <DollarSign size={12} className="text-emerald-400" />
                       <span className="text-xs font-bold text-slate-300">
-                        Default Rate: <strong className="text-emerald-400 font-mono">₹{commonRate || activeDefaultRate}/kg</strong>
+                        {pastMeasurementRate ? (
+                          <>
+                            Past Rate: <strong className="text-emerald-400 font-mono">₹{pastMeasurementRate.rate}/kg</strong>
+                            <span className="text-[10px] text-slate-400 ml-1">
+                              ({new Date(pastMeasurementRate.lastDate).toLocaleDateString('en-IN')})
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            Default Rate: <strong className="text-emerald-400 font-mono">₹{commonRate || activeDefaultRate}/kg</strong>
+                          </>
+                        )}
                       </span>
                     </div>
                   </div>
@@ -1678,7 +1700,7 @@ export default function AdvancedBatchEntryPage({
                     <div>
                       <span className="text-[9px] font-black uppercase text-slate-500 block">Roll Total</span>
                       <span className="text-xs font-black text-emerald-400 font-mono block">
-                        ₹{((parseFloat(rollWeight) || 0) * (parseFloat(rollRate !== '' ? rollRate : commonRate) || activeDefaultRate)).toFixed(2)}
+                        ₹{((parseFloat(rollWeight) || 0) * (parseFloat(rollRate !== '' ? rollRate : (pastMeasurementRate ? String(pastMeasurementRate.rate) : commonRate)) || activeDefaultRate)).toFixed(2)}
                       </span>
                     </div>
                   </div>
@@ -1687,10 +1709,18 @@ export default function AdvancedBatchEntryPage({
                     
                     {/* Highly Visible Rate Input Box */}
                     <div className="space-y-1.5">
-                      <label className="text-[10px] font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1">
-                        <DollarSign size={12} className="text-emerald-400" />
-                        <span>Cutting Rate (₹ / KG):</span>
-                      </label>
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <label className="text-[10px] font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1">
+                          <DollarSign size={12} className="text-emerald-400" />
+                          <span>Cutting Rate (₹ / KG):</span>
+                        </label>
+                        {pastMeasurementRate && (
+                          <span className="text-[10px] font-bold text-indigo-300 bg-indigo-500/15 border border-indigo-500/30 px-2 py-0.5 rounded-lg">
+                            Past for {pastMeasurementRate.lastMeasurement}: ₹{pastMeasurementRate.rate}/kg • {new Date(pastMeasurementRate.lastDate).toLocaleDateString('en-IN')}
+                            {pastMeasurementRate.count > 1 ? ` (${pastMeasurementRate.count}×)` : ''}
+                          </span>
+                        )}
+                      </div>
                       <div className="relative">
                         <span className="absolute left-6 top-1/2 -translate-y-1/2 font-mono font-black text-emerald-400 text-3xl sm:text-4xl select-none">
                           ₹
@@ -1701,8 +1731,8 @@ export default function AdvancedBatchEntryPage({
                           step="any"
                           inputMode="decimal"
                           enterKeyHint="done"
-                          placeholder={(commonRate || activeDefaultRate).toString()}
-                          value={rollRate !== '' ? rollRate : commonRate}
+                          placeholder={(pastMeasurementRate ? pastMeasurementRate.rate : (commonRate || activeDefaultRate)).toString()}
+                          value={rollRate !== '' ? rollRate : (pastMeasurementRate ? String(pastMeasurementRate.rate) : commonRate)}
                           onFocus={(e) => {
                             e.currentTarget.select();
                             e.currentTarget.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1750,6 +1780,26 @@ export default function AdvancedBatchEntryPage({
                       </div>
 
                       <div className="flex flex-wrap gap-2">
+                        {/* Exact Customer + Measurement Past Rates */}
+                        {pastMeasurementRate && pastMeasurementRate.distinctRates.slice(0, 3).map(opt => (
+                          <button
+                            key={`meas_past_${opt.rate}`}
+                            type="button"
+                            onClick={() => {
+                              setRollRate(opt.rate.toString());
+                              setCommonRate(opt.rate.toString());
+                              rateInputRef.current?.focus();
+                            }}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-black font-mono border transition-all cursor-pointer ${
+                              (rollRate === opt.rate.toString() || (rollRate === '' && pastMeasurementRate.rate === opt.rate))
+                                ? 'bg-indigo-600 text-white border-transparent shadow-md'
+                                : 'bg-indigo-950/60 hover:bg-indigo-900/70 text-indigo-200 border-indigo-500/40'
+                            }`}
+                          >
+                            {pastMeasurementRate.lastMeasurement}: ₹{opt.rate} ({opt.count}×)
+                          </button>
+                        ))}
+
                         {/* Client Past Suggestions */}
                         {clientRateSuggestions.slice(0, 3).map(s => (
                           <button
@@ -1761,7 +1811,7 @@ export default function AdvancedBatchEntryPage({
                               rateInputRef.current?.focus();
                             }}
                             className={`px-3 py-1.5 rounded-xl text-xs font-black font-mono border transition-all cursor-pointer ${
-                              (rollRate === s.rate.toString() || (rollRate === '' && commonRate === s.rate.toString()))
+                              (rollRate === s.rate.toString() || (rollRate === '' && !pastMeasurementRate && commonRate === s.rate.toString()))
                                 ? 'bg-emerald-600 text-white border-transparent shadow-md'
                                 : 'bg-slate-800 hover:bg-slate-700 text-emerald-300 border-emerald-500/30'
                             }`}
@@ -1919,13 +1969,20 @@ export default function AdvancedBatchEntryPage({
                       .map(v => parseFloat(v.trim()))
                       .filter(n => !isNaN(n) && n > 0);
                     const autoRule = calculateMeasurementRate(rollMeasurement, fabricType);
-                    const useRate = autoRule && autoRule.rate > 0 ? autoRule.rate : activeDefaultRate;
+                    const useRate = pastMeasurementRate
+                      ? pastMeasurementRate.rate
+                      : (autoRule && autoRule.rate > 0 ? autoRule.rate : activeDefaultRate);
                     return (
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="text-xs font-mono text-slate-300">
                           {parsed.length > 0 ? (
                             <>
                               <strong className="text-indigo-400">{parsed.length} rolls</strong> • {parsed.reduce((a, b) => a + b, 0).toFixed(2)} kg @ ₹{useRate}/kg
+                              {pastMeasurementRate && (
+                                <span className="ml-1.5 text-[10px] text-emerald-400 font-sans font-bold">
+                                  (past rate for {pastMeasurementRate.lastMeasurement})
+                                </span>
+                              )}
                             </>
                           ) : (
                             <span className="text-slate-500">Enter weights above to add to batch</span>
@@ -1993,7 +2050,9 @@ export default function AdvancedBatchEntryPage({
                         const w = parseFloat(quickTouchWeight);
                         if (isNaN(w) || w <= 0) return;
                         const autoRule = calculateMeasurementRate(rollMeasurement, fabricType);
-                        const useRate = autoRule && autoRule.rate > 0 ? autoRule.rate : activeDefaultRate;
+                        const useRate = pastMeasurementRate
+                          ? pastMeasurementRate.rate
+                          : (autoRule && autoRule.rate > 0 ? autoRule.rate : activeDefaultRate);
                         setBatchItems(prev => [
                           ...prev,
                           {

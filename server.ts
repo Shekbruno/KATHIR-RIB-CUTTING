@@ -183,7 +183,8 @@ async function startServer() {
         cmMeasurements: [],
         expenseCategories: [],
         otcServiceTypes: [],
-        removedSpecs: {}
+        removedSpecs: {},
+        sentBills: []
       };
     }
 
@@ -199,7 +200,7 @@ async function startServer() {
 
       const getItemTime = (item: any) => {
         if (!item) return 0;
-        const timeVal = item.updatedAt || item.lastActive || item.createdAt || item.timestamp || item.date || item.joinedDate || item.payoutDate || '1970-01-01T00:00:00.000Z';
+        const timeVal = item.updatedAt || item.sentAt || item.lastActive || item.createdAt || item.timestamp || item.date || item.joinedDate || item.payoutDate || '1970-01-01T00:00:00.000Z';
         return new Date(timeVal).getTime();
       };
       
@@ -238,6 +239,7 @@ async function startServer() {
     const mergedWagePayments = mergeEntities(existingData.wagePayments, incoming.wagePayments);
     const mergedAuditLogs = mergeEntities(existingData.auditLogs, incoming.auditLogs);
     const mergedUserAccounts = mergeEntities(existingData.userAccounts, incoming.userAccounts);
+    const mergedSentBills = mergeEntities(existingData.sentBills, incoming.sentBills);
 
     // Fabric Rates - compare timestamps so older client pushes cannot overwrite newer rate updates
     const incomingRatesTime = incoming.ratesUpdatedAt ? new Date(incoming.ratesUpdatedAt).getTime() : 0;
@@ -325,6 +327,7 @@ async function startServer() {
       expenseCategories,
       otcServiceTypes,
       removedSpecs: mergedRemovedSpecs,
+      sentBills: mergedSentBills,
       deletedIds: mergedDeletedIds,
       isLinkUpgradeEnforced,
       upgradedLinkKey,
@@ -709,17 +712,45 @@ RULES:
 
   // Serve static assets / connect Vite dev server
   if (process.env.NODE_ENV !== "production") {
+    const disableHmrWsClientPlugin = {
+      name: "disable-hmr-ws-client",
+      enforce: "post" as const,
+      transform(code: string, id: string) {
+        if (id.includes("/vite/dist/client/client.mjs")) {
+          return code.replace(
+            "transport.connect(createHMRHandler(handleMessage));",
+            "/* HMR WebSocket disabled in preview environment */"
+          );
+        }
+        return null;
+      },
+    };
     const vite = await createViteServer({
+      plugins: [disableHmrWsClientPlugin],
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR === "true" ? false : undefined,
+        hmr: false,
+        ws: false,
       },
       appType: "spa",
     });
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), "dist");
-    app.use(express.static(distPath));
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith("manifest.json") || filePath.endsWith("manifest.webmanifest")) {
+            res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+            res.setHeader("Cache-Control", "no-cache");
+          } else if (filePath.endsWith(`${path.sep}sw.js`)) {
+            res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+            res.setHeader("Service-Worker-Allowed", "/");
+            res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+          }
+        },
+      })
+    );
     app.get("*", (req, res) => {
       res.sendFile(path.join(distPath, "index.html"));
     });

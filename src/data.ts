@@ -1,4 +1,4 @@
-import { Customer, Transaction, FabricRates, Employee, AttendanceRecord, WagePayment } from './types';
+import { Customer, Transaction, FabricRates, Employee, AttendanceRecord, WagePayment, SentBill } from './types';
 
 export const DEFAULT_RATES: FabricRates = {
   "Rib 1x1": 430,
@@ -259,6 +259,7 @@ export function getLocalData() {
 
     const inchMeasurementsJson = localStorage.getItem('rib_cutting_inch_measurements');
     const cmMeasurementsJson = localStorage.getItem('rib_cutting_cm_measurements');
+    const sentBillsJson = localStorage.getItem('kathir_sent_bills');
 
     return {
       customers: customersJson ? JSON.parse(customersJson) : INITIAL_CUSTOMERS,
@@ -269,7 +270,8 @@ export function getLocalData() {
       wagePayments: wagePaymentsJson ? JSON.parse(wagePaymentsJson) : INITIAL_WAGE_PAYMENTS,
       auditLogs: auditLogsJson ? JSON.parse(auditLogsJson) : [],
       inchMeasurements: inchMeasurementsJson ? JSON.parse(inchMeasurementsJson) : DEFAULT_INCH_MEASUREMENTS,
-      cmMeasurements: cmMeasurementsJson ? JSON.parse(cmMeasurementsJson) : DEFAULT_CM_MEASUREMENTS
+      cmMeasurements: cmMeasurementsJson ? JSON.parse(cmMeasurementsJson) : DEFAULT_CM_MEASUREMENTS,
+      sentBills: sentBillsJson ? (JSON.parse(sentBillsJson) as SentBill[]) : []
     };
   } catch (e) {
     console.error("Failed to load local storage data", e);
@@ -282,7 +284,8 @@ export function getLocalData() {
       wagePayments: INITIAL_WAGE_PAYMENTS,
       auditLogs: [],
       inchMeasurements: DEFAULT_INCH_MEASUREMENTS,
-      cmMeasurements: DEFAULT_CM_MEASUREMENTS
+      cmMeasurements: DEFAULT_CM_MEASUREMENTS,
+      sentBills: [] as SentBill[]
     };
   }
 }
@@ -296,7 +299,8 @@ export function saveLocalData(
   wagePayments?: WagePayment[],
   auditLogs?: any[],
   inchMeasurements?: string[],
-  cmMeasurements?: string[]
+  cmMeasurements?: string[],
+  sentBills?: SentBill[]
 ) {
   try {
     localStorage.setItem('rib_cutting_customers', JSON.stringify(customers));
@@ -309,6 +313,7 @@ export function saveLocalData(
     if (auditLogs) localStorage.setItem('rib_cutting_audit_logs', JSON.stringify(auditLogs));
     if (inchMeasurements) localStorage.setItem('rib_cutting_inch_measurements', JSON.stringify(inchMeasurements));
     if (cmMeasurements) localStorage.setItem('rib_cutting_cm_measurements', JSON.stringify(cmMeasurements));
+    if (sentBills) localStorage.setItem('kathir_sent_bills', JSON.stringify(sentBills));
   } catch (e) {
     console.error("Failed to save local storage data", e);
   }

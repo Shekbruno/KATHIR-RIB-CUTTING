@@ -17,6 +17,17 @@ interface WhatsAppShareModalProps {
   paymentNote?: string;
   customHeader?: string;
   customFooter?: string;
+  overrideText?: string;
+  billingInfo?: {
+    billNo?: string;
+    periodLabel?: string;
+    oldBalance?: number;
+    currentCharges?: number;
+    paymentsReceived?: number;
+    totalPayable?: number;
+    isDuplicate?: boolean;
+  };
+  onAfterSend?: () => void;
 }
 
 export default function WhatsAppShareModal({
@@ -31,7 +42,10 @@ export default function WhatsAppShareModal({
   paymentAmount,
   paymentNote,
   customHeader = 'KATHIR RIB CUTTING',
-  customFooter = 'Thank you for doing business with Kathir!'
+  customFooter = 'Thank you for doing business with Kathir!',
+  overrideText,
+  billingInfo,
+  onAfterSend
 }: WhatsAppShareModalProps) {
   const defaultPhone = phone || customer?.phone || '';
   const [phoneNumber, setPhoneNumber] = useState(defaultPhone);
@@ -56,6 +70,11 @@ export default function WhatsAppShareModal({
 
   // Build formatted text message for WhatsApp
   const formattedText = useMemo(() => {
+    if (overrideText) {
+      return customNote.trim()
+        ? `${overrideText}\n\n📝 *Note:* ${customNote.trim()}`
+        : overrideText;
+    }
     const name = customerName || customer?.name || 'Valued Customer';
     const dateStr = new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
     const timeStr = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
@@ -90,17 +109,32 @@ export default function WhatsAppShareModal({
       const paymentTxs = txs.filter(t => t.type === 'payment');
 
       const totalKgs = cuttingTxs.reduce((sum, t) => sum + (t.weight || 0), 0);
-      const totalBilled = cuttingTxs.reduce((sum, t) => sum + t.amount, 0);
-      const totalPaid = paymentTxs.reduce((sum, t) => sum + Math.abs(t.amount), 0);
-      const currentBalance = customer?.balance ?? (totalBilled - totalPaid);
+      const totalBilled = billingInfo?.currentCharges ?? cuttingTxs.reduce((sum, t) => sum + t.amount, 0);
+      const totalPaid = billingInfo?.paymentsReceived ?? paymentTxs.reduce((sum, t) => sum + Math.abs(t.amount), 0);
+      const currentBalance = billingInfo?.totalPayable ?? customer?.balance ?? (totalBilled - totalPaid);
+      const oldBalance = billingInfo?.oldBalance ?? (currentBalance - (totalBilled - totalPaid));
 
+      if (billingInfo?.isDuplicate) {
+        lines.push(`⚠️ *DUPLICATE COPY — FOR REFERENCE ONLY*`);
+      }
+      if (billingInfo?.billNo) {
+        lines.push(`🔢 *Bill No:* ${billingInfo.billNo}`);
+      }
+      if (billingInfo?.periodLabel) {
+        lines.push(`📆 *Period:* ${billingInfo.periodLabel}`);
+      }
       lines.push(`📊 *CUSTOMER LEDGER STATEMENT SUMMARY*`);
       lines.push(`----------------------------------`);
       lines.push(`• *Total Fabric Cut:* ${totalKgs.toFixed(2)} kg`);
-      lines.push(`• *Total Cutting Charges:* ₹${totalBilled.toLocaleString('en-IN')}`);
-      lines.push(`• *Total Payments Received:* ₹${totalPaid.toLocaleString('en-IN')}`);
+      if (oldBalance !== 0) {
+        lines.push(`• *Old Balance:* ${oldBalance < 0 ? '-₹' : '₹'}${Math.abs(oldBalance).toLocaleString('en-IN')}`);
+      }
+      lines.push(`• *Current Bill:* ₹${totalBilled.toLocaleString('en-IN')}`);
+      if (totalPaid > 0) {
+        lines.push(`• *Less Payments:* -₹${totalPaid.toLocaleString('en-IN')}`);
+      }
       lines.push(`----------------------------------`);
-      lines.push(`📌 *OUTSTANDING BALANCE DUE:* ₹${currentBalance.toLocaleString('en-IN')}`);
+      lines.push(`📌 *TOTAL PAYABLE:* ${currentBalance < 0 ? '-₹' : '₹'}${Math.abs(currentBalance).toLocaleString('en-IN')}`);
       lines.push(``);
 
       if (cuttingTxs.length > 0) {
@@ -162,7 +196,7 @@ export default function WhatsAppShareModal({
     }
 
     return lines.join('\n');
-  }, [customer, customerName, type, transactions, singleTransaction, paymentAmount, paymentNote, customHeader, customFooter, customNote, sanitizedPhone]);
+  }, [customer, customerName, type, transactions, singleTransaction, paymentAmount, paymentNote, customHeader, customFooter, customNote, sanitizedPhone, overrideText, billingInfo]);
 
   const handleCopyText = async () => {
     try {
@@ -192,6 +226,7 @@ export default function WhatsAppShareModal({
     }
 
     window.open(targetUrl, '_blank');
+    onAfterSend?.();
   };
 
   if (!isOpen) return null;

@@ -85,7 +85,7 @@ import {
   Tooltip as ChartTooltip, 
   Legend 
 } from 'recharts';
-import { Customer, Transaction, BatchItem, FabricRates, Expense, OtcService, Employee, AttendanceRecord, WagePayment, AuditLog, ActiveSession, SessionGuardConfig, UserAccount } from './types';
+import { Customer, Transaction, BatchItem, FabricRates, Expense, OtcService, Employee, AttendanceRecord, WagePayment, AuditLog, ActiveSession, SessionGuardConfig, UserAccount, SentBill } from './types';
 import { getLocalData, saveLocalData, DEFAULT_RATES, DEFAULT_INCH_MEASUREMENTS, DEFAULT_CM_MEASUREMENTS } from './data';
 import NewCustomerModal from './components/NewCustomerModal';
 import PaymentModal from './components/PaymentModal';
@@ -107,8 +107,10 @@ import FloatingAssistantButton, {
 } from './components/FloatingAssistantButton';
 import OutdatedLinkModal from './components/OutdatedLinkModal';
 import BulkClientEditModal from './components/BulkClientEditModal';
-import { calculateMeasurementRate } from './lib/pricingRules';
+import { calculateMeasurementRate, findCustomerPastRateByMeasurement } from './lib/pricingRules';
 import { isEntryPaid, PAID_CHIP_CLASS, PAID_SURFACE_CLASS } from './lib/paidStatus';
+import { usePWAInstall } from './hooks/usePWAInstall';
+import PWAInstallButton from './components/PWAInstallButton';
 import {
   getTodayLocalDateStr,
   getYesterdayLocalDateStr,
@@ -171,6 +173,7 @@ export default function App() {
 
   // --- DYNAMIC AUDIT LOG & ACTIVE OPERATOR STATE ---
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [sentBills, setSentBills] = useState<SentBill[]>([]);
   const [currentOperator, setCurrentOperator] = useState<string>(() => {
     return localStorage.getItem('kathir_current_operator') || 'Kathir Unit Manager';
   });
@@ -584,9 +587,12 @@ export default function App() {
     transactions: []
   });
 
-  // --- PWA INSTALLATION STATE ---
-  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
-  const [isAppInstalled, setIsAppInstalled] = useState<boolean>(false);
+  // --- PWA INSTALLATION STATE (reads early-captured beforeinstallprompt event) ---
+  const {
+    deferredPrompt,
+    isInstalled: isAppInstalled,
+    install: triggerPwaInstall
+  } = usePWAInstall();
 
   // --- NAVIGATION STATE ---
   const [activeTab, setActiveTab] = useState<'ledger' | 'journal' | 'owner' | 'expenses' | 'otc' | 'attendance' | 'admin'>('ledger');
@@ -1132,7 +1138,8 @@ export default function App() {
       stateRef.current.wagePayments,
       stateRef.current.auditLogs,
       stateRef.current.inchMeasurements,
-      stateRef.current.cmMeasurements
+      stateRef.current.cmMeasurements,
+      stateRef.current.sentBills
     );
 
     // Sync to server afterwards without delaying or blocking local UI updates
@@ -1530,7 +1537,8 @@ export default function App() {
     categoriesUpdatedAt,
     expenseCategories,
     otcServiceTypes,
-    removedSpecs
+    removedSpecs,
+    sentBills
   });
   useEffect(() => {
     stateRef.current = { 
@@ -1552,9 +1560,10 @@ export default function App() {
       categoriesUpdatedAt,
       expenseCategories,
       otcServiceTypes,
-      removedSpecs
+      removedSpecs,
+      sentBills
     };
-  }, [customers, transactions, rates, ratesUpdatedAt, expenses, otcServices, employees, attendance, wagePayments, auditLogs, deletedIds, userAccounts, inchMeasurements, cmMeasurements, measurementsUpdatedAt, categoriesUpdatedAt, expenseCategories, otcServiceTypes, removedSpecs]);
+  }, [customers, transactions, rates, ratesUpdatedAt, expenses, otcServices, employees, attendance, wagePayments, auditLogs, deletedIds, userAccounts, inchMeasurements, cmMeasurements, measurementsUpdatedAt, categoriesUpdatedAt, expenseCategories, otcServiceTypes, removedSpecs, sentBills]);
 
   // --- COMPLIANCE ACTIVITY AUDIT LOG PROXY ---
   const addAuditLog = (action: string, details: string, operatorOverride?: string) => {
@@ -1791,6 +1800,14 @@ export default function App() {
               'id'
             );
 
+            const mergedSentBills = mergeClientEntities(
+              serverData.sentBills || [],
+              stateRef.current.sentBills || currentLocalData.sentBills || [],
+              [],
+              mergedDeleted,
+              'id'
+            );
+
             // Update React states
             setCustomers(mergedCustomers);
             setTransactions(mergedTransactions);
@@ -1800,6 +1817,7 @@ export default function App() {
             setAttendance(mergedAttendance);
             setWagePayments(mergedWagePayments);
             setAuditLogs(mergedAuditLogs);
+            setSentBills(mergedSentBills);
             setDeletedIds(mergedDeleted);
 
             if (mergedUserAccounts.length > 0) {
@@ -1831,7 +1849,8 @@ export default function App() {
               mergedWagePayments,
               mergedAuditLogs,
               serverData.inchMeasurements || stateRef.current.inchMeasurements,
-              serverData.cmMeasurements || stateRef.current.cmMeasurements
+              serverData.cmMeasurements || stateRef.current.cmMeasurements,
+              mergedSentBills
             );
             localStorage.setItem('rib_cutting_expenses', JSON.stringify(mergedExpenses));
             localStorage.setItem('rib_cutting_otc', JSON.stringify(mergedOtcServices));
@@ -1859,7 +1878,8 @@ export default function App() {
               categoriesUpdatedAt: serverData.categoriesUpdatedAt || stateRef.current.categoriesUpdatedAt,
               expenseCategories: serverData.expenseCategories || stateRef.current.expenseCategories,
               otcServiceTypes: serverData.otcServiceTypes || stateRef.current.otcServiceTypes,
-              removedSpecs: serverData.removedSpecs || stateRef.current.removedSpecs
+              removedSpecs: serverData.removedSpecs || stateRef.current.removedSpecs,
+              sentBills: mergedSentBills
             };
           } else {
             localStorage.setItem('rib_cutting_initial_get_done', roomName.trim());
@@ -1887,7 +1907,8 @@ export default function App() {
         categoriesUpdatedAt: cua,
         expenseCategories: ec,
         otcServiceTypes: ost,
-        removedSpecs: rs
+        removedSpecs: rs,
+        sentBills: sb
       } = stateRef.current;
       
       const response = await fetch(`/api/sync/push`, {
@@ -1917,7 +1938,8 @@ export default function App() {
             categoriesUpdatedAt: cua,
             expenseCategories: ec,
             otcServiceTypes: ost,
-            removedSpecs: rs
+            removedSpecs: rs,
+            sentBills: sb
           }
         })
       });
@@ -1955,6 +1977,13 @@ export default function App() {
         [],
         'id'
       ).slice(0, 200);
+      const safeSentBills = mergeClientEntities(
+        merged.sentBills || [],
+        stateRef.current.sentBills || [],
+        [],
+        mergedDeletedIds,
+        'id'
+      );
 
       setCustomers(prev => {
         const next = mergeClientEntities(merged.customers || [], prev, [], mergedDeletedIds, 'id');
@@ -1964,6 +1993,11 @@ export default function App() {
       setTransactions(prev => {
         const next = mergeClientEntities(merged.transactions || [], prev, [], mergedDeletedIds, 'id');
         stateRef.current.transactions = next;
+        return next;
+      });
+      setSentBills(prev => {
+        const next = mergeClientEntities(merged.sentBills || [], prev, [], mergedDeletedIds, 'id');
+        stateRef.current.sentBills = next;
         return next;
       });
       if (merged.rates) setRates(merged.rates);
@@ -2029,7 +2063,8 @@ export default function App() {
         categoriesUpdatedAt: merged.categoriesUpdatedAt || new Date(0).toISOString(),
         expenseCategories: merged.expenseCategories || ['Tea/Snacks', 'Diesel', 'Labor', 'Maintenance', 'Other'],
         otcServiceTypes: merged.otcServiceTypes || ['Scrap Sales', 'Sample Cut', 'Collar Trim', 'Other'],
-        removedSpecs: merged.removedSpecs || {}
+        removedSpecs: merged.removedSpecs || {},
+        sentBills: safeSentBills
       };
 
       saveLocalData(
@@ -2041,7 +2076,8 @@ export default function App() {
         merged.wagePayments || [],
         safeAuditLogs,
         merged.inchMeasurements,
-        merged.cmMeasurements
+        merged.cmMeasurements,
+        safeSentBills
       );
       if (merged.expenses) localStorage.setItem('rib_cutting_expenses', JSON.stringify(merged.expenses));
       if (merged.otcServices) localStorage.setItem('rib_cutting_otc', JSON.stringify(merged.otcServices));
@@ -2234,6 +2270,7 @@ export default function App() {
     setAttendance(data.attendance || []);
     setWagePayments(data.wagePayments || []);
     setAuditLogs(data.auditLogs || []);
+    setSentBills(data.sentBills || []);
     setInchMeasurements(data.inchMeasurements || DEFAULT_INCH_MEASUREMENTS);
     setCmMeasurements(data.cmMeasurements || DEFAULT_CM_MEASUREMENTS);
 
@@ -2255,32 +2292,11 @@ export default function App() {
       setPalette(savedPalette as PaletteName);
     }
 
-    // PWA Installation Listeners
-    const handleBeforeInstallPrompt = (e: Event) => {
-      e.preventDefault();
-      setDeferredPrompt(e);
-    };
-
-    const handleAppInstalled = () => {
-      setDeferredPrompt(null);
-      setIsAppInstalled(true);
-      showToast('Rib Cutting Ledger PWA installed successfully!', 'success');
-    };
-
-    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-    window.addEventListener('appinstalled', handleAppInstalled);
-
     if (window.matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone) {
-      setIsAppInstalled(true);
       setIsDeviceApproved(true);
       setIsUnlockedViaPin(true);
       localStorage.setItem('kathir_device_link_approved', 'true');
     }
-
-    return () => {
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-      window.removeEventListener('appinstalled', handleAppInstalled);
-    };
   }, []);
 
   // Sync to local storage on change
@@ -2305,7 +2321,8 @@ export default function App() {
       wagePayments, 
       auditLogs,
       updatedInchMeasurements || inchMeasurements,
-      updatedCmMeasurements || cmMeasurements
+      updatedCmMeasurements || cmMeasurements,
+      stateRef.current.sentBills
     );
     
     // Auto-update stable ref and sync immediately
@@ -2319,18 +2336,14 @@ export default function App() {
 
   // PWA Manual Installation Trigger
   const handleInstallApp = async () => {
-    if (!deferredPrompt) {
-      showToast('Installation is not supported or already installed.', 'info');
-      return;
-    }
-    deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
+    const outcome = await triggerPwaInstall();
     if (outcome === 'accepted') {
-      showToast('Installing Rib Cutting Ledger PWA...', 'info');
-    } else {
+      showToast('Rib Cutting Ledger installed successfully!', 'success');
+    } else if (outcome === 'dismissed') {
       showToast('Installation cancelled.', 'info');
+    } else {
+      showToast('Use Chrome menu → "Install app" / "Add to Home screen" to install.', 'info');
     }
-    setDeferredPrompt(null);
   };
 
   // Labor / Payroll Mutators
@@ -2733,6 +2746,12 @@ export default function App() {
     }
   };
 
+  // --- PAST RATE FOR SELECTED CUSTOMER + ENTERED MEASUREMENT ---
+  const customerMeasurementPastRate = useMemo(() => {
+    if (!selectedCustomerId || !specification.trim()) return null;
+    return findCustomerPastRateByMeasurement(transactions, selectedCustomerId, specification);
+  }, [transactions, selectedCustomerId, specification]);
+
   // --- MEASUREMENT AUTO PRICING CALCULATION ---
   const autoMeasurementPricing = useMemo(() => {
     return calculateMeasurementRate(specification, fabric || 'Fine Fabric');
@@ -2747,7 +2766,7 @@ export default function App() {
     return 15;
   }, [customRate]);
 
-  // --- EFFECTIVE ENTRY RATE (1. One-entry tap override -> 2. Auto-pricing rule -> 3. Active rate) ---
+  // --- EFFECTIVE ENTRY RATE (1. One-entry tap override -> 2. Customer past rate for measurement -> 3. Auto-pricing rule -> 4. Active rate) ---
   const effectiveEntryRate = useMemo(() => {
     if (entryRateOverride.trim() !== '') {
       const overrideNum = parseFloat(entryRateOverride);
@@ -2755,11 +2774,14 @@ export default function App() {
         return overrideNum;
       }
     }
+    if (customerMeasurementPastRate && customerMeasurementPastRate.rate > 0) {
+      return customerMeasurementPastRate.rate;
+    }
     if (autoMeasurementPricing && autoMeasurementPricing.rate > 0) {
       return autoMeasurementPricing.rate;
     }
     return currentRate;
-  }, [entryRateOverride, autoMeasurementPricing, currentRate]);
+  }, [entryRateOverride, customerMeasurementPastRate, autoMeasurementPricing, currentRate]);
 
   // Sync entryDateText whenever entryDate changes programmatically
   useEffect(() => {
@@ -3291,8 +3313,10 @@ export default function App() {
       });
       triggerBlobDownload(blob, fileName);
       showToast(`Slip PDF downloaded: ${fileName}`, 'success');
-    } catch {
-      showToast('Failed to generate slip PDF.', 'error', {
+    } catch (err: any) {
+      console.error('Single slip PDF error:', err);
+      const detail = err?.message ? ` (${err.message})` : '';
+      showToast(`Failed to generate slip PDF${detail}`, 'error', {
         label: 'Retry',
         onClick: () => {
           void handleDownloadSingleTxHTML(tx);
@@ -3943,6 +3967,195 @@ export default function App() {
     setEditingTransaction(null);
   };
 
+  // --- CREATE & LOCK SENT BILL (CARRIES PREVIOUS PENDING BALANCE AS "OLD BALANCE") ---
+  const handleCreateSentBill = (
+    draft: Omit<SentBill, 'id' | 'sentAt' | 'sentBy' | 'updatedAt' | 'status'>
+  ): SentBill => {
+    const nowISO = new Date().toISOString();
+    const newBill: SentBill = {
+      ...draft,
+      id: `bill_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      sentAt: nowISO,
+      updatedAt: nowISO,
+      sentBy: currentOperator,
+      status: 'active',
+    };
+
+    const lockedSet = new Set([...(newBill.entryIds || []), ...(newBill.paymentIds || [])]);
+
+    // Update sentBills: mark previous active bills for this customer as carried_forward so Old Balance is never double-counted
+    const nextSentBills: SentBill[] = [
+      newBill,
+      ...(stateRef.current.sentBills || []).map((b) => {
+        if (b.customerId === newBill.customerId && b.status === 'active') {
+          return {
+            ...b,
+            status: 'carried_forward' as const,
+            carriedForwardToBillId: newBill.id,
+            carriedForwardToBillNo: newBill.billNo,
+            updatedAt: nowISO,
+          };
+        }
+        return b;
+      }),
+    ];
+
+    // Stamp billedBillId & billedBillNo onto every locked transaction (no amount/balance change!)
+    const nextTransactions: Transaction[] = (stateRef.current.transactions || []).map((tx) => {
+      if (lockedSet.has(tx.id)) {
+        return {
+          ...tx,
+          billedBillId: newBill.id,
+          billedBillNo: newBill.billNo,
+          updatedAt: nowISO,
+        };
+      }
+      return tx;
+    });
+
+    stateRef.current.sentBills = nextSentBills;
+    stateRef.current.transactions = nextTransactions;
+
+    setSentBills((prev) => {
+      const updated: SentBill[] = [
+        newBill,
+        ...prev.map((b) =>
+          b.customerId === newBill.customerId && b.status === 'active'
+            ? {
+                ...b,
+                status: 'carried_forward' as const,
+                carriedForwardToBillId: newBill.id,
+                carriedForwardToBillNo: newBill.billNo,
+                updatedAt: nowISO,
+              }
+            : b
+        ),
+      ];
+      stateRef.current.sentBills = updated;
+      return updated;
+    });
+
+    setTransactions((prev) => {
+      const updated = prev.map((tx) =>
+        lockedSet.has(tx.id)
+          ? {
+              ...tx,
+              billedBillId: newBill.id,
+              billedBillNo: newBill.billNo,
+              updatedAt: nowISO,
+            }
+          : tx
+      );
+      stateRef.current.transactions = updated;
+      return updated;
+    });
+
+    saveLocalData(
+      stateRef.current.customers,
+      stateRef.current.transactions,
+      stateRef.current.rates,
+      stateRef.current.employees,
+      stateRef.current.attendance,
+      stateRef.current.wagePayments,
+      stateRef.current.auditLogs,
+      stateRef.current.inchMeasurements,
+      stateRef.current.cmMeasurements,
+      stateRef.current.sentBills
+    );
+
+    addAuditLog(
+      'Bill Sent & Locked',
+      `Locked ${newBill.billNo} for ${newBill.customerName} (${newBill.startDate} to ${newBill.endDate}). Old Balance: ₹${newBill.oldBalance.toLocaleString('en-IN')}, Current Bill: ₹${newBill.currentCharges.toLocaleString('en-IN')}, Total Payable: ₹${newBill.totalPayable.toLocaleString('en-IN')}.`
+    );
+
+    if (isSyncEnabled && syncRoom.trim()) {
+      const targetRoom = syncRoom;
+      queueMicrotask(() => {
+        syncWithServer(targetRoom);
+      });
+    }
+
+    return newBill;
+  };
+
+  // --- OWNER-ONLY: UNLOCK A SENT BILL ---
+  const handleUnlockSentBill = (billId: string) => {
+    const target = (stateRef.current.sentBills || []).find((b) => b.id === billId);
+    if (!target) return;
+    const nowISO = new Date().toISOString();
+
+    const nextSentBills: SentBill[] = (stateRef.current.sentBills || []).map((b) => {
+      if (b.id === billId) {
+        return {
+          ...b,
+          status: 'unlocked' as const,
+          unlockedAt: nowISO,
+          unlockedBy: currentOperator,
+          updatedAt: nowISO,
+        };
+      }
+      if (target.previousBillId && b.id === target.previousBillId && b.carriedForwardToBillId === billId) {
+        return {
+          ...b,
+          status: 'active' as const,
+          carriedForwardToBillId: undefined,
+          carriedForwardToBillNo: undefined,
+          updatedAt: nowISO,
+        };
+      }
+      return b;
+    });
+
+    const nextTransactions: Transaction[] = (stateRef.current.transactions || []).map((tx) => {
+      if (tx.billedBillId === billId) {
+        return {
+          ...tx,
+          billedBillId: undefined,
+          billedBillNo: undefined,
+          updatedAt: nowISO,
+        };
+      }
+      return tx;
+    });
+
+    stateRef.current.sentBills = nextSentBills;
+    stateRef.current.transactions = nextTransactions;
+
+    setSentBills(() => {
+      stateRef.current.sentBills = nextSentBills;
+      return nextSentBills;
+    });
+    setTransactions(() => {
+      stateRef.current.transactions = nextTransactions;
+      return nextTransactions;
+    });
+
+    saveLocalData(
+      stateRef.current.customers,
+      stateRef.current.transactions,
+      stateRef.current.rates,
+      stateRef.current.employees,
+      stateRef.current.attendance,
+      stateRef.current.wagePayments,
+      stateRef.current.auditLogs,
+      stateRef.current.inchMeasurements,
+      stateRef.current.cmMeasurements,
+      stateRef.current.sentBills
+    );
+
+    addAuditLog(
+      'Unlock Sent Bill',
+      `Unlocked ${target.billNo} for ${target.customerName} (${target.entryIds.length} entries released for edit/re-billing).`
+    );
+
+    if (isSyncEnabled && syncRoom.trim()) {
+      const targetRoom = syncRoom;
+      queueMicrotask(() => {
+        syncWithServer(targetRoom);
+      });
+    }
+  };
+
   // --- TOGGLE PAID / CREDIT STATUS (PERSISTED TO DATABASE, AMOUNTS/BALANCES UNCHANGED) ---
   const handleToggleTransactionCredit = (txId: string) => {
     const target = transactions.find(t => t.id === txId);
@@ -4538,17 +4751,27 @@ export default function App() {
         {/* Brand Header */}
         <div className={`p-4 text-white shrink-0 ${styles.primaryHeaderBg} flex items-center justify-between`}>
           {!desktopSidebarCollapsed ? (
-            <div className="min-w-0 flex-1">
-              <h1 className="text-xl font-black tracking-tighter leading-tight truncate">
-                KATHIR<br/>RIB CUTTING
-              </h1>
-              <p className="text-[9px] text-white/75 font-mono tracking-widest uppercase mt-0.5">Tiruppur Cluster v2.5</p>
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <img
+                src="/assets/aistudio/31573_11zon_9335724b.png"
+                alt="Kathir Rib Cutting logo"
+                className="w-11 h-11 rounded-xl object-cover shadow-md border border-white/20 shrink-0"
+              />
+              <div className="min-w-0 flex-1">
+                <h1 className="text-lg font-black tracking-tighter leading-tight truncate">
+                  KATHIR<br/>RIB CUTTING
+                </h1>
+                <p className="text-[9px] text-white/75 font-mono tracking-widest uppercase mt-0.5">Tiruppur Cluster v2.5</p>
+              </div>
             </div>
           ) : (
             <div className="w-full flex justify-center py-1">
-              <div className="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center font-black text-xs tracking-tighter shadow-inner" title="Kathir Rib Cutting">
-                KRC
-              </div>
+              <img
+                src="/assets/aistudio/31573_11zon_9335724b.png"
+                alt="Kathir Rib Cutting logo"
+                title="Kathir Rib Cutting"
+                className="w-10 h-10 rounded-xl object-cover shadow-md border border-white/20"
+              />
             </div>
           )}
 
@@ -4863,8 +5086,13 @@ export default function App() {
         <header className={`px-4 sm:px-6 py-3.5 flex items-center justify-between border-b shrink-0 ${
           theme === 'dark' ? 'bg-slate-950 border-slate-800' : 'bg-white border-slate-200'
         }`}>
-          <div className="flex items-center gap-2.5">
-            <h1 className={`text-xs sm:text-sm font-black uppercase tracking-widest ${styles.primaryText}`}>KATHIR RIB CUTTING</h1>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img
+              src="/assets/aistudio/31573_11zon_9335724b.png"
+              alt="Kathir Rib Cutting logo"
+              className="w-7 h-7 rounded-lg object-cover border border-slate-200 dark:border-slate-700 md:hidden shrink-0"
+            />
+            <h1 className={`text-xs sm:text-sm font-black uppercase tracking-widest truncate ${styles.primaryText}`}>KATHIR RIB CUTTING</h1>
             <span className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
               <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse"></span>
               <span>Kathir Ledger Console</span>
@@ -4877,7 +5105,17 @@ export default function App() {
             </span>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <PWAInstallButton
+              compact
+              onAfterInstall={(outcome) => {
+                if (outcome === 'accepted') {
+                  showToast('Rib Cutting Ledger installed successfully!', 'success');
+                } else if (outcome === 'dismissed') {
+                  showToast('Installation cancelled.', 'info');
+                }
+              }}
+            />
             {/* Safe Back Navigation Switch for Selected Customers */}
             {activeTab === 'ledger' && selectedCustomerId && !desktopSplitLedger && (
               <button
@@ -5583,6 +5821,25 @@ export default function App() {
                           onKeyDown={(e) => handleBillFieldKeyDown('measurement', e)}
                           className={`w-full px-3.5 py-2.5 rounded-xl font-mono text-lg font-bold outline-none ${inputStyle}`}
                         />
+                        {specification.trim() && customerMeasurementPastRate && (
+                          <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] font-bold text-indigo-700 dark:text-indigo-300">
+                            <span className="truncate">
+                              Past rate for <span className="font-mono">{customerMeasurementPastRate.lastMeasurement}</span>:{' '}
+                              <span className="font-mono font-black text-emerald-700 dark:text-emerald-400">
+                                Rs {customerMeasurementPastRate.rate}/kg
+                              </span>
+                            </span>
+                            <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
+                              {formatDateToDDMMYYYY(customerMeasurementPastRate.lastDate)}
+                              {customerMeasurementPastRate.count > 1 ? ` • ${customerMeasurementPastRate.count}×` : ''}
+                            </span>
+                          </div>
+                        )}
+                        {specification.trim() && !customerMeasurementPastRate && (
+                          <div className="mt-1.5 text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                            No previous rate found for &ldquo;{specification.trim()}&rdquo; under {selectedCustomer.name}
+                          </div>
+                        )}
                       </div>
 
                       {/* 4. RATE (Automatic, read-only text — tap to override for this entry only) + AMOUNT */}
@@ -5622,15 +5879,24 @@ export default function App() {
                               title="Tap to change rate for this entry only, or press Enter to save"
                             >
                               <div>
-                                <div className="text-base sm:text-lg font-mono font-black text-slate-900 dark:text-white">
-                                  Rate: Rs {effectiveEntryRate}/kg
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <div className="text-base sm:text-lg font-mono font-black text-slate-900 dark:text-white">
+                                    Rate: Rs {effectiveEntryRate}/kg
+                                  </div>
+                                  {entryRateOverride.trim() === '' && customerMeasurementPastRate && (
+                                    <span className="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 text-[9px] font-black uppercase tracking-wider">
+                                      Past Rate
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
                                   {entryRateOverride.trim() !== ''
                                     ? 'Custom rate (this entry only)'
-                                    : autoMeasurementPricing
-                                      ? `Auto: ${autoMeasurementPricing.ruleLabel}`
-                                      : `Active rate (${fabric})`}
+                                    : customerMeasurementPastRate
+                                      ? `Past for ${customerMeasurementPastRate.lastMeasurement} • ${formatDateToDDMMYYYY(customerMeasurementPastRate.lastDate)}${customerMeasurementPastRate.count > 1 ? ` (${customerMeasurementPastRate.count}×)` : ''}`
+                                      : autoMeasurementPricing
+                                        ? `Auto: ${autoMeasurementPricing.ruleLabel}`
+                                        : `Active rate (${fabric})`}
                                   {' • Tap to change'}
                                 </div>
                               </div>
@@ -5672,6 +5938,52 @@ export default function App() {
                             </div>
                           )}
                         </div>
+
+                        {customerMeasurementPastRate && (entryRateOverride.trim() !== '' || customerMeasurementPastRate.distinctRates.length > 1) && (
+                          <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                Past for {customerMeasurementPastRate.lastMeasurement}:
+                              </span>
+                              {customerMeasurementPastRate.distinctRates.slice(0, 5).map((opt) => {
+                                const isActive = effectiveEntryRate === opt.rate && (entryRateOverride.trim() === '' || parseFloat(entryRateOverride) === opt.rate);
+                                return (
+                                  <button
+                                    key={`past_opt_${opt.rate}`}
+                                    type="button"
+                                    tabIndex={-1}
+                                    onClick={() => {
+                                      if (opt.rate === customerMeasurementPastRate.rate) {
+                                        setEntryRateOverride('');
+                                      } else {
+                                        setEntryRateOverride(String(opt.rate));
+                                      }
+                                      setIsEditingEntryRate(false);
+                                      if (billFieldError?.field === 'rate') setBillFieldError(null);
+                                    }}
+                                    className={`px-2 py-0.5 rounded-lg text-[10px] font-mono font-black border transition-colors cursor-pointer ${
+                                      isActive
+                                        ? 'bg-indigo-600 text-white border-transparent'
+                                        : 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800 hover:border-indigo-400'
+                                    }`}
+                                    title={`Last used ${formatDateToDDMMYYYY(opt.lastDate)} (${opt.count}×)`}
+                                  >
+                                    Rs {opt.rate}
+                                    <span className="opacity-75 ml-1">({opt.count}×)</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              onClick={() => setIsRateSuggestionsModalOpen(true)}
+                              className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer shrink-0"
+                            >
+                              All History
+                            </button>
+                          </div>
+                        )}
 
                         {billFieldError?.field === 'rate' && (
                           <p className="text-xs font-bold text-rose-600 dark:text-rose-400">
@@ -5824,6 +6136,11 @@ export default function App() {
                   <CustomerHistory 
                     customer={selectedCustomer}
                     transactions={transactions}
+                    sentBills={sentBills}
+                    isOwner={currentUserAccount?.role === 'Owner' || isOwnerUnlocked}
+                    ownerPasscode={ownerPasscode}
+                    onCreateSentBill={handleCreateSentBill}
+                    onUnlockSentBill={handleUnlockSentBill}
                     onRevertTransaction={handleRevertTransaction}
                     onRecordPayment={() => setIsPaymentOpen(true)}
                     onGenerateStatement={() => setIsStatementOpen(true)}
@@ -7564,6 +7881,10 @@ export default function App() {
             customer={selectedCustomer}
             customers={customers}
             transactions={transactions}
+            sentBills={sentBills}
+            isOwner={currentUserAccount?.role === 'Owner' || isOwnerUnlocked}
+            ownerPasscode={ownerPasscode}
+            onCreateSentBill={handleCreateSentBill}
             onTriggerPrintPreview={(type, cust, txs) => {
               setPrintPreviewState({
                 isOpen: true,

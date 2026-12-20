@@ -2,23 +2,33 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Rib Cutting Ledger</title>
-    <link rel="manifest" href="/manifest.json" />
-    <meta name="theme-color" content="#4f46e5" />
-    <link rel="apple-touch-icon" href="/icon-192.png" />
+    <meta
+      name="description"
+      content="A high-efficiency, offline-first ledger for rib-cutting fabric units, designed for managers to log cutting weights and owners to track collections and generate thermal receipt PDFs."
+    />
+    <meta property="og:title" content="Rib Cutting Ledger" />
+    <meta
+      property="og:description"
+      content="A high-efficiency, offline-first ledger for rib-cutting fabric units, designed for managers to log cutting weights and owners to track collections and generate thermal receipt PDFs."
+    />
+    <meta property="og:image" content="/pwa-512x512.png" />
+    <meta name="theme-color" content="#030c2a" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Kathir Rib" />
+    <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <script>
-      if ('serviceWorker' in navigator) {
-        window.addEventListener('load', () => {
-          navigator.serviceWorker.register('/sw.js')
-            .then((registration) => {
-              console.log('ServiceWorker registration successful with scope: ', registration.scope);
-            })
-            .catch((err) => {
-              console.log('ServiceWorker registration failed: ', err);
-            });
-        });
-      }
+      window.__pwaDeferredPrompt = null;
+      window.addEventListener('beforeinstallprompt', function (e) {
+        e.preventDefault();
+        window.__pwaDeferredPrompt = e;
+        window.dispatchEvent(new CustomEvent('pwa-install-available'));
+      });
     </script>
   </head>
   <body>
@@ -26,4 +36,3 @@
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

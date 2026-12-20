@@ -1,20 +1,39 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { Clock, Scissors, Receipt, RefreshCw, Trash2, Calendar, Share2, Printer, FileSpreadsheet, AlertCircle, QrCode, DownloadCloud, Pencil, MessageSquare, ArrowUpDown, ArrowUp, ArrowDown, Loader2 } from 'lucide-react';
-import { Customer, Transaction } from '../types';
+import { Clock, Scissors, Receipt, RefreshCw, Trash2, Calendar, Share2, Printer, FileSpreadsheet, AlertCircle, QrCode, DownloadCloud, Pencil, MessageSquare, ArrowUpDown, ArrowUp, ArrowDown, Loader2, Lock, Unlock, History, CheckCircle2, Bell, CopyCheck, Image as ImageIcon } from 'lucide-react';
+import { Customer, SentBill, Transaction } from '../types';
 import QuickConfirmModal from './QuickConfirmModal';
 import CustomDatePicker from './CustomDatePicker';
 import WhatsAppShareModal from './WhatsAppShareModal';
+import ImageSharePreviewModal from './ImageSharePreviewModal';
+import { MarkBillSentModal, DuplicateBillWarningModal, OwnerPinModal } from './BillProtectionModals';
 import { isBatchItemPaid, isEntryPaid, PAID_CHIP_CLASS, PAID_SURFACE_CLASS } from '../lib/paidStatus';
 import {
+  generateLedgerCardImage,
   generateLedgerCardPdf,
+  GeneratedImageResult,
   shareOrDownloadPdf,
   triggerBlobDownload,
   ShowToastFn,
 } from '../lib/pdfGenerator';
+import {
+  buildBillReminderText,
+  computeCustomerBillingDraft,
+  findActiveBillForTx,
+  formatBillDate,
+  formatBillPeriod,
+  generateNextBillNo,
+  getAllSentBillsForCustomer,
+  getBillLiveStatus,
+} from '../lib/billing';
 
 interface CustomerHistoryProps {
   customer?: Customer | null;
   transactions: Transaction[];
+  sentBills?: SentBill[];
+  isOwner?: boolean;
+  ownerPasscode?: string;
+  onCreateSentBill?: (draft: Omit<SentBill, 'id' | 'sentAt' | 'sentBy' | 'updatedAt' | 'status'>) => SentBill | void;
+  onUnlockSentBill?: (billId: string) => void;
   onRevertTransaction: (txId: string | string[]) => void;
   onRecordPayment: () => void;
   onGenerateStatement: () => void;
@@ -30,6 +49,11 @@ interface CustomerHistoryProps {
 export default function CustomerHistory({ 
   customer, 
   transactions, 
+  sentBills = [],
+  isOwner = false,
+  ownerPasscode = '1234',
+  onCreateSentBill,
+  onUnlockSentBill,
   onRevertTransaction,
   onRecordPayment,
   onGenerateStatement,
@@ -44,13 +68,31 @@ export default function CustomerHistory({
   const [filter, setFilter] = useState<'all' | 'cutting' | 'payment'>('all');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  const [unbilledOnly, setUnbilledOnly] = useState(false);
+  const [showSentBillsPanel, setShowSentBillsPanel] = useState(false);
   const [sortKey, setSortKey] = useState<'createdAt' | 'type' | 'amount' | 'weight' | 'rate'>('createdAt');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [selectedTxIds, setSelectedTxIds] = useState<string[]>([]);
   const [bulkPrintingTxs, setBulkPrintingTxs] = useState<Transaction[] | null>(null);
   const [isWhatsAppModalOpen, setIsWhatsAppModalOpen] = useState(false);
+  const [whatsAppOverrideText, setWhatsAppOverrideText] = useState<string | undefined>(undefined);
+  const [whatsAppIsDuplicate, setWhatsAppIsDuplicate] = useState(false);
   const [statementFormat, setStatementFormat] = useState<'traditional' | 'table'>('traditional');
-  const [pdfBusy, setPdfBusy] = useState<null | 'download' | 'share'>(null);
+  const [pdfBusy, setPdfBusy] = useState<null | 'download' | 'share' | 'image'>(null);
+  const [imagePreviewState, setImagePreviewState] = useState<null | {
+    image: GeneratedImageResult;
+    isDuplicate: boolean;
+    targetBill?: SentBill;
+    shareText: string;
+  }>(null);
+  const [isMarkSentOpen, setIsMarkSentOpen] = useState(false);
+  const [duplicateWarningAction, setDuplicateWarningAction] = useState<null | 'download' | 'share' | 'whatsapp' | 'image'>(null);
+  const [ownerPinModal, setOwnerPinModal] = useState<{
+    isOpen: boolean;
+    title: string;
+    description: string;
+    onVerified: () => void;
+  }>({ isOpen: false, title: '', description: '', onVerified: () => {} });
 
   const [confirmState, setConfirmState] = useState<{
     isOpen: boolean;
@@ -79,7 +121,15 @@ export default function CustomerHistory({
   // Reset selected txs when customer or filters change
   useEffect(() => {
     setSelectedTxIds([]);
-  }, [customer?.id, filter, startDate, endDate]);
+  }, [customer?.id, filter, startDate, endDate, unbilledOnly]);
+
+  // Reset unbilled filter & panel when switching customer
+  useEffect(() => {
+    setUnbilledOnly(false);
+    setShowSentBillsPanel(false);
+    setDuplicateWarningAction(null);
+    setIsMarkSentOpen(false);
+  }, [customer?.id]);
 
   const toggleSort = (key: 'createdAt' | 'type' | 'amount' | 'weight' | 'rate') => {
     if (sortKey === key) {
@@ -104,8 +154,27 @@ export default function CustomerHistory({
     return new Date(tx.createdAt);
   };
 
+  const customerSentBills = useMemo(() => {
+    if (!customer) return [];
+    return getAllSentBillsForCustomer(sentBills, customer.id);
+  }, [sentBills, customer?.id]);
+
+  const billingDraft = useMemo(() => {
+    if (!customer) return null;
+    return computeCustomerBillingDraft(customer, transactions, sentBills, {
+      startDate,
+      endDate,
+      unbilledOnly,
+    });
+  }, [customer, transactions, sentBills, startDate, endDate, unbilledOnly]);
+
+  const nextBillNo = useMemo(() => generateNextBillNo(sentBills), [sentBills]);
+
   const filteredTx = useMemo(() => {
     let list = customerTx;
+    if (unbilledOnly && customer) {
+      list = list.filter(t => !findActiveBillForTx(t, sentBills));
+    }
     if (filter !== 'all') {
       list = list.filter(t => t.type === filter);
     }
@@ -135,7 +204,7 @@ export default function CustomerHistory({
       }
       return sortDir === 'asc' ? result : -result;
     });
-  }, [customerTx, filter, startDate, endDate, sortKey, sortDir]);
+  }, [customerTx, unbilledOnly, customer, sentBills, filter, startDate, endDate, sortKey, sortDir]);
 
   const stats = useMemo(() => {
     let totalKgs = 0;
@@ -182,9 +251,243 @@ export default function CustomerHistory({
     document.body.removeChild(link);
   };
 
+  const requireOwnerAccess = (title: string, description: string, action: () => void) => {
+    if (isOwner) {
+      action();
+      return;
+    }
+    setOwnerPinModal({
+      isOpen: true,
+      title,
+      description,
+      onVerified: () => {
+        setOwnerPinModal(prev => ({ ...prev, isOpen: false }));
+        action();
+      },
+    });
+  };
+
+  const handleLoadUnbilledOnly = () => {
+    setUnbilledOnly(true);
+    setEndDate('');
+    if (billingDraft?.suggestedStartDate) {
+      setStartDate(billingDraft.suggestedStartDate);
+    } else {
+      setStartDate('');
+    }
+  };
+
+  const executeLedgerPdfAction = async (
+    mode: 'download' | 'share',
+    options: { isDuplicate?: boolean; overrideBill?: SentBill } = {}
+  ) => {
+    if (!customer || pdfBusy) return;
+    const isDuplicate = Boolean(options.isDuplicate);
+    const targetBill = options.overrideBill;
+    const targetTxs = targetBill
+      ? customerTx.filter(
+          t => (targetBill.entryIds || []).includes(t.id) || (targetBill.paymentIds || []).includes(t.id)
+        )
+      : filteredTx;
+
+    const draftInfo = targetBill
+      ? {
+          billNo: targetBill.billNo,
+          periodLabel: formatBillPeriod(targetBill.startDate, targetBill.endDate),
+          oldBalance: targetBill.oldBalance,
+          currentCharges: targetBill.currentCharges,
+          paymentsReceived: targetBill.paymentsReceived,
+          totalPayable: targetBill.totalPayable,
+          isDuplicate: true,
+        }
+      : billingDraft
+        ? {
+            billNo: isDuplicate
+              ? billingDraft.overlappingBills[0]?.billNo
+              : nextBillNo,
+            periodLabel: formatBillPeriod(billingDraft.effectiveStartDate, billingDraft.effectiveEndDate),
+            oldBalance: billingDraft.oldBalance,
+            currentCharges: billingDraft.currentCharges,
+            paymentsReceived: billingDraft.paymentsReceived,
+            totalPayable: billingDraft.totalPayable,
+            isDuplicate,
+          }
+        : undefined;
+
+    setPdfBusy(mode);
+    try {
+      const { blob, fileName } = await generateLedgerCardPdf({
+        customer,
+        transactions: targetTxs,
+        style: statementFormat === 'traditional' ? 'traditional' : 'modern',
+        documentKind: 'ledger',
+        billingInfo: draftInfo,
+      });
+
+      if (mode === 'download') {
+        triggerBlobDownload(blob, fileName);
+        showToast?.(
+          isDuplicate ? `Duplicate PDF downloaded: ${fileName}` : `PDF downloaded: ${fileName}`,
+          'success'
+        );
+      } else {
+        const result = await shareOrDownloadPdf(blob, fileName, {
+          shareTitle: fileName,
+          shareText: isDuplicate
+            ? `DUPLICATE COPY - ${draftInfo?.billNo || ''} - Kathir Rib Cutting - ${customer.name}`
+            : `Ledger bill ${draftInfo?.billNo || ''} from Kathir Rib Cutting - ${customer.name}`,
+          customerPhone: customer.phone,
+        });
+        if (result.mode === 'shared') {
+          showToast?.(isDuplicate ? 'Duplicate PDF ready to share!' : 'PDF ready to share!', 'success');
+        } else if (result.mode === 'downloaded') {
+          showToast?.(
+            'PDF saved. Attach it in WhatsApp.',
+            'info',
+            result.whatsappUrl
+              ? { label: 'Open WhatsApp chat', href: result.whatsappUrl }
+              : undefined
+          );
+        }
+      }
+
+      // Prompt user to finalize & lock ONLY for fresh non-duplicate drafts with unbilled entries (never auto-lock!)
+      if (!isDuplicate && !targetBill && billingDraft && billingDraft.draftCuttingTxs.length > 0 && onCreateSentBill) {
+        setIsMarkSentOpen(true);
+      }
+    } catch (err: any) {
+      console.error('Ledger PDF error:', err);
+      const detail = err?.message ? ` (${err.message})` : '';
+      showToast?.(`Failed to prepare ledger PDF${detail}`, 'error', {
+        label: 'Retry',
+        onClick: () => {
+          void executeLedgerPdfAction(mode, options);
+        },
+      });
+    } finally {
+      setPdfBusy(null);
+    }
+  };
+
+  const executeLedgerImageAction = async (
+    options: { isDuplicate?: boolean; overrideBill?: SentBill } = {}
+  ) => {
+    if (!customer || pdfBusy) return;
+    const isDuplicate = Boolean(options.isDuplicate);
+    const targetBill = options.overrideBill;
+    const targetTxs = targetBill
+      ? customerTx.filter(
+          t => (targetBill.entryIds || []).includes(t.id) || (targetBill.paymentIds || []).includes(t.id)
+        )
+      : filteredTx;
+
+    const draftInfo = targetBill
+      ? {
+          billNo: targetBill.billNo,
+          periodLabel: formatBillPeriod(targetBill.startDate, targetBill.endDate),
+          oldBalance: targetBill.oldBalance,
+          currentCharges: targetBill.currentCharges,
+          paymentsReceived: targetBill.paymentsReceived,
+          totalPayable: targetBill.totalPayable,
+          isDuplicate: true,
+        }
+      : billingDraft
+        ? {
+            billNo: isDuplicate ? billingDraft.overlappingBills[0]?.billNo : nextBillNo,
+            periodLabel: formatBillPeriod(billingDraft.effectiveStartDate, billingDraft.effectiveEndDate),
+            oldBalance: billingDraft.oldBalance,
+            currentCharges: billingDraft.currentCharges,
+            paymentsReceived: billingDraft.paymentsReceived,
+            totalPayable: billingDraft.totalPayable,
+            isDuplicate,
+          }
+        : undefined;
+
+    setPdfBusy('image');
+    try {
+      const image = await generateLedgerCardImage({
+        customer,
+        transactions: targetTxs,
+        style: statementFormat === 'traditional' ? 'traditional' : 'modern',
+        documentKind: 'ledger',
+        billingInfo: draftInfo,
+      });
+
+      const shareText = isDuplicate
+        ? `DUPLICATE COPY - ${draftInfo?.billNo || ''} - Kathir Rib Cutting - ${customer.name}`
+        : `Ledger bill ${draftInfo?.billNo || ''} from Kathir Rib Cutting - ${customer.name}`;
+
+      setImagePreviewState({
+        image,
+        isDuplicate,
+        targetBill,
+        shareText,
+      });
+    } catch (err: any) {
+      console.error('Ledger Image error:', err);
+      const detail = err?.message ? ` (${err.message})` : '';
+      showToast?.(`Failed to prepare bill image${detail}`, 'error', {
+        label: 'Retry',
+        onClick: () => {
+          void executeLedgerImageAction(options);
+        },
+      });
+    } finally {
+      setPdfBusy(null);
+    }
+  };
+
+  const requestLedgerAction = (action: 'download' | 'share' | 'whatsapp' | 'image') => {
+    if (!customer) return;
+    if (billingDraft?.hasOverlap) {
+      setDuplicateWarningAction(action);
+      return;
+    }
+    if (action === 'whatsapp') {
+      setWhatsAppOverrideText(undefined);
+      setWhatsAppIsDuplicate(false);
+      setIsWhatsAppModalOpen(true);
+    } else if (action === 'image') {
+      void executeLedgerImageAction();
+    } else {
+      void executeLedgerPdfAction(action);
+    }
+  };
+
+  const handleConfirmMarkSent = (note: string) => {
+    if (!customer || !billingDraft || !onCreateSentBill) return;
+    if (billingDraft.draftCuttingTxs.length === 0) {
+      showToast?.('No unbilled cutting entries to lock in this bill.', 'info');
+      setIsMarkSentOpen(false);
+      return;
+    }
+    const created = onCreateSentBill({
+      billNo: nextBillNo,
+      customerId: customer.id,
+      customerName: customer.name,
+      startDate: billingDraft.effectiveStartDate,
+      endDate: billingDraft.effectiveEndDate,
+      entryIds: billingDraft.draftCuttingTxs.map(t => t.id),
+      paymentIds: billingDraft.draftPaymentTxs.map(t => t.id),
+      oldBalance: billingDraft.oldBalance,
+      currentCharges: billingDraft.currentCharges,
+      paymentsReceived: billingDraft.paymentsReceived,
+      totalPayable: billingDraft.totalPayable,
+      totalWeight: billingDraft.totalWeight,
+      previousBillId: billingDraft.previousBill?.id,
+      previousBillNo: billingDraft.previousBill?.billNo,
+      note: note || undefined,
+    });
+    setIsMarkSentOpen(false);
+    setUnbilledOnly(false);
+    if (created && created.billNo) {
+      showToast?.(`Locked Bill ${created.billNo}. Pending balance carries forward as Old Balance.`, 'success');
+    }
+  };
+
   // WhatsApp formatted sharing
   const shareWhatsApp = () => {
-    setIsWhatsAppModalOpen(true);
+    requestLedgerAction('whatsapp');
   };
 
   // Direct print trigger
@@ -292,6 +595,262 @@ export default function CustomerHistory({
           </div>
         </div>
       </div>
+
+      {/* Billing Status Strip (Old Balance + Unbilled Entries + Sent Bills History) */}
+      {billingDraft && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl px-5 py-3.5 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className={`p-2 rounded-xl shrink-0 ${billingDraft.previousBill ? 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400' : 'bg-slate-100 dark:bg-slate-800 text-slate-500'}`}>
+              <Lock size={16} />
+            </div>
+            <div className="min-w-0 text-xs">
+              {billingDraft.previousBill ? (
+                <div className="font-bold text-slate-800 dark:text-slate-100 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span>
+                    Last billed up to <strong className="font-mono">{formatBillDate(billingDraft.previousBill.endDate)}</strong>{' '}
+                    <span className="text-indigo-600 dark:text-indigo-400 font-mono">({billingDraft.previousBill.billNo})</span>
+                  </span>
+                  <span className="text-slate-300 dark:text-slate-600 hidden sm:inline">•</span>
+                  <span>
+                    Old Balance:{' '}
+                    <strong className="font-mono text-slate-900 dark:text-white">
+                      {billingDraft.oldBalance < 0 ? '-₹' : '₹'}
+                      {Math.abs(billingDraft.oldBalance).toLocaleString('en-IN')}
+                    </strong>
+                  </span>
+                  <span className="text-slate-300 dark:text-slate-600 hidden sm:inline">•</span>
+                  <span className={billingDraft.allUnbilledCuttingTxs.length > 0 ? 'text-amber-700 dark:text-amber-400 font-black' : 'text-emerald-700 dark:text-emerald-400 font-bold'}>
+                    {billingDraft.allUnbilledCuttingTxs.length} unbilled {billingDraft.allUnbilledCuttingTxs.length === 1 ? 'entry' : 'entries'} waiting
+                  </span>
+                </div>
+              ) : (
+                <div className="font-bold text-slate-700 dark:text-slate-200 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span>No bills finalized & locked yet</span>
+                  <span className="text-slate-300 dark:text-slate-600">•</span>
+                  <span className="text-amber-700 dark:text-amber-400 font-black">
+                    {billingDraft.allUnbilledCuttingTxs.length} unbilled {billingDraft.allUnbilledCuttingTxs.length === 1 ? 'entry' : 'entries'}
+                  </span>
+                </div>
+              )}
+              {unbilledOnly && (
+                <div className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 mt-0.5">
+                  Showing unbilled entries only — ready for next Bill {nextBillNo}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {billingDraft.allUnbilledCuttingTxs.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (unbilledOnly) {
+                    setUnbilledOnly(false);
+                  } else {
+                    handleLoadUnbilledOnly();
+                  }
+                }}
+                className={`px-3 py-1.5 rounded-xl text-[11px] font-black uppercase tracking-wider transition-all cursor-pointer border flex items-center gap-1.5 ${
+                  unbilledOnly
+                    ? 'bg-emerald-600 text-white border-emerald-600'
+                    : 'bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                }`}
+              >
+                <CheckCircle2 size={12} />
+                <span>{unbilledOnly ? 'Showing Unbilled Only' : 'New Bill (Unbilled Only)'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowSentBillsPanel(v => !v)}
+              className={`px-3 py-1.5 rounded-xl text-[11px] font-black uppercase tracking-wider transition-all cursor-pointer border flex items-center gap-1.5 ${
+                showSentBillsPanel
+                  ? 'bg-indigo-600 text-white border-indigo-600'
+                  : 'bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+              }`}
+            >
+              <History size={12} />
+              <span>Sent Bills ({customerSentBills.filter(b => b.status !== 'unlocked').length})</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Sent Bills History Panel */}
+      {showSentBillsPanel && customer && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 shadow-sm space-y-3">
+          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+            <div>
+              <h4 className="text-sm font-black uppercase tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
+                <History size={15} className="text-indigo-600" />
+                <span>Sent Bills History — {customer.name}</span>
+              </h4>
+              <p className="text-[11px] text-slate-500">
+                Track pending partial payments, send reminders, or resend Duplicate copies (Owner only).
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowSentBillsPanel(false)}
+              className="text-xs font-bold text-slate-500 hover:text-slate-800 cursor-pointer"
+            >
+              Close
+            </button>
+          </div>
+
+          {customerSentBills.length === 0 ? (
+            <div className="py-6 text-center text-xs text-slate-400 italic">
+              No finalized bills recorded for this customer yet.
+            </div>
+          ) : (
+            <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
+              {customerSentBills.map(bill => {
+                const live = getBillLiveStatus(bill, sentBills, transactions);
+                const statusBadge =
+                  live.status === 'paid'
+                    ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                    : live.status === 'partial'
+                      ? 'bg-amber-100 text-amber-800 border-amber-300'
+                      : live.status === 'carried_forward'
+                        ? 'bg-indigo-100 text-indigo-800 border-indigo-200'
+                        : live.status === 'unlocked'
+                          ? 'bg-slate-200 text-slate-600 border-slate-300'
+                          : 'bg-rose-100 text-rose-800 border-rose-200';
+
+                return (
+                  <div
+                    key={bill.id}
+                    className={`p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                      bill.status === 'unlocked'
+                        ? 'bg-slate-50/60 dark:bg-slate-900/40 border-dashed border-slate-300 dark:border-slate-700 opacity-75'
+                        : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-black text-sm text-slate-900 dark:text-white">{bill.billNo}</span>
+                        <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase border ${statusBadge}`}>
+                          {live.label}
+                        </span>
+                        <span className="text-[11px] text-slate-500 font-medium">
+                          {formatBillPeriod(bill.startDate, bill.endDate)}
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-600 dark:text-slate-300 flex flex-wrap gap-x-3 gap-y-0.5">
+                        {bill.oldBalance !== 0 && (
+                          <span>Old Balance: <strong>{bill.oldBalance < 0 ? '-₹' : '₹'}{Math.abs(bill.oldBalance).toLocaleString('en-IN')}</strong></span>
+                        )}
+                        <span>Bill: <strong>₹{bill.currentCharges.toLocaleString('en-IN')}</strong></span>
+                        {bill.paymentsReceived > 0 && (
+                          <span className="text-emerald-700 dark:text-emerald-400">Paid: <strong>-₹{bill.paymentsReceived.toLocaleString('en-IN')}</strong></span>
+                        )}
+                        <span>Total: <strong>₹{Math.abs(bill.totalPayable).toLocaleString('en-IN')}</strong></span>
+                        {(live.status === 'unpaid' || live.status === 'partial') && (
+                          <span className="text-rose-700 dark:text-rose-400">Pending: <strong>₹{live.pendingAmount.toLocaleString('en-IN')}</strong></span>
+                        )}
+                      </div>
+                      <div className="text-[10px] text-slate-400">
+                        Sent {formatBillDate(bill.sentAt)} by {bill.sentBy} • {bill.entryIds.length} cutting entries ({bill.totalWeight.toFixed(1)} kg)
+                        {bill.unlockedAt ? ` • Unlocked ${formatBillDate(bill.unlockedAt)} by ${bill.unlockedBy || 'Owner'}` : ''}
+                      </div>
+                    </div>
+
+                    {bill.status !== 'unlocked' && (
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {(live.status === 'unpaid' || live.status === 'partial') && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setWhatsAppOverrideText(
+                                buildBillReminderText(customer, bill, live.pendingAmount, live.paidAfter)
+                              );
+                              setWhatsAppIsDuplicate(false);
+                              setIsWhatsAppModalOpen(true);
+                            }}
+                            className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-[10px] font-black uppercase flex items-center gap-1 cursor-pointer"
+                            title="Send balance reminder referencing this bill number"
+                          >
+                            <Bell size={11} />
+                            <span>Reminder</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            requireOwnerAccess(
+                              'Owner PIN — Duplicate Copy',
+                              `Enter Owner PIN to download or resend ${bill.billNo} stamped as DUPLICATE COPY.`,
+                              () => {
+                                void executeLedgerPdfAction('download', {
+                                  isDuplicate: true,
+                                  overrideBill: bill,
+                                });
+                              }
+                            )
+                          }
+                          className="px-2.5 py-1.5 bg-white dark:bg-slate-900 hover:bg-slate-100 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl text-[10px] font-black uppercase flex items-center gap-1 cursor-pointer"
+                          title="Owner only: Resend Duplicate PDF copy"
+                        >
+                          <CopyCheck size={11} />
+                          <span>Duplicate PDF</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            requireOwnerAccess(
+                              'Owner PIN — Duplicate Image',
+                              `Enter Owner PIN to generate ${bill.billNo} as an image stamped DUPLICATE COPY.`,
+                              () => {
+                                void executeLedgerImageAction({
+                                  isDuplicate: true,
+                                  overrideBill: bill,
+                                });
+                              }
+                            )
+                          }
+                          className="px-2.5 py-1.5 bg-teal-50 dark:bg-teal-950/30 hover:bg-teal-100 text-teal-800 dark:text-teal-300 border border-teal-200 dark:border-teal-800 rounded-xl text-[10px] font-black uppercase flex items-center gap-1 cursor-pointer"
+                          title="Owner only: Resend Duplicate bill as Image"
+                        >
+                          <ImageIcon size={11} />
+                          <span>Dup Image</span>
+                        </button>
+                        {onUnlockSentBill && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              requireOwnerAccess(
+                                'Owner PIN — Unlock Bill',
+                                `Unlocking ${bill.billNo} will allow editing or re-billing its entries. Owner authorization required.`,
+                                () => {
+                                  triggerConfirm(
+                                    `Unlock ${bill.billNo}?`,
+                                    `This marks ${bill.billNo} as Unlocked so its ${bill.entryIds.length} entries can be edited or billed again.`,
+                                    () => {
+                                      onUnlockSentBill(bill.id);
+                                      showToast?.(`Unlocked bill ${bill.billNo}.`, 'info');
+                                    },
+                                    true
+                                  );
+                                }
+                              )
+                            }
+                            className="px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-[10px] font-black uppercase flex items-center gap-1 cursor-pointer"
+                            title="Owner only: Unlock this sent bill"
+                          >
+                            <Unlock size={11} />
+                            <span>Unlock</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Filter and Table Card */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[2.5rem] overflow-hidden shadow-sm">
@@ -491,29 +1050,7 @@ export default function CustomerHistory({
             <button
               type="button"
               disabled={pdfBusy !== null || !customer}
-              onClick={async () => {
-                if (!customer || pdfBusy) return;
-                setPdfBusy('download');
-                try {
-                  const { blob, fileName } = await generateLedgerCardPdf({
-                    customer,
-                    transactions: filteredTx,
-                    style: statementFormat === 'traditional' ? 'traditional' : 'modern',
-                    documentKind: 'ledger',
-                  });
-                  triggerBlobDownload(blob, fileName);
-                  showToast?.(`PDF downloaded: ${fileName}`, 'success');
-                } catch {
-                  showToast?.('Failed to generate ledger PDF.', 'error', {
-                    label: 'Retry',
-                    onClick: () => {
-                      if (onTriggerPrintPreview) onTriggerPrintPreview('statement', customer, filteredTx);
-                    },
-                  });
-                } finally {
-                  setPdfBusy(null);
-                }
-              }}
+              onClick={() => requestLedgerAction('download')}
               className="flex items-center gap-1.5 px-3 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-bold rounded-xl shadow-sm hover:shadow transition-all cursor-pointer"
               title="Download Ledger Card as PDF"
             >
@@ -523,49 +1060,34 @@ export default function CustomerHistory({
             <button
               type="button"
               disabled={pdfBusy !== null || !customer}
-              onClick={async () => {
-                if (!customer || pdfBusy) return;
-                setPdfBusy('share');
-                try {
-                  const { blob, fileName } = await generateLedgerCardPdf({
-                    customer,
-                    transactions: filteredTx,
-                    style: statementFormat === 'traditional' ? 'traditional' : 'modern',
-                    documentKind: 'ledger',
-                  });
-                  const result = await shareOrDownloadPdf(blob, fileName, {
-                    shareTitle: fileName,
-                    shareText: `Ledger statement from Kathir Rib Cutting - ${customer.name}`,
-                    customerPhone: customer.phone,
-                  });
-                  if (result.mode === 'shared') {
-                    showToast?.('PDF ready to share!', 'success');
-                  } else if (result.mode === 'downloaded') {
-                    showToast?.(
-                      'PDF saved. Attach it in WhatsApp.',
-                      'info',
-                      result.whatsappUrl
-                        ? { label: 'Open WhatsApp chat', href: result.whatsappUrl }
-                        : undefined
-                    );
-                  }
-                } catch {
-                  showToast?.('Failed to prepare PDF for sharing.', 'error', {
-                    label: 'Retry',
-                    onClick: () => {
-                      if (onTriggerPrintPreview) onTriggerPrintPreview('statement', customer, filteredTx);
-                    },
-                  });
-                } finally {
-                  setPdfBusy(null);
-                }
-              }}
+              onClick={() => requestLedgerAction('share')}
               className="flex items-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold rounded-xl shadow-sm hover:shadow transition-all cursor-pointer"
               title="Share Ledger Card PDF"
             >
               {pdfBusy === 'share' ? <Loader2 size={13} className="animate-spin" /> : <Share2 size={13} />}
               <span>{pdfBusy === 'share' ? 'PREPARING PDF...' : 'SHARE PDF'}</span>
             </button>
+            <button
+              type="button"
+              disabled={pdfBusy !== null || !customer}
+              onClick={() => requestLedgerAction('image')}
+              className="flex items-center gap-1.5 px-3 py-2 bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white font-bold rounded-xl shadow-sm hover:shadow transition-all cursor-pointer"
+              title="Share Ledger Card as Easy-to-Open Image"
+            >
+              {pdfBusy === 'image' ? <Loader2 size={13} className="animate-spin" /> : <ImageIcon size={13} />}
+              <span>{pdfBusy === 'image' ? 'PREPARING IMAGE...' : 'SHARE IMAGE'}</span>
+            </button>
+            {onCreateSentBill && billingDraft && billingDraft.draftCuttingTxs.length > 0 && !billingDraft.hasOverlap && (
+              <button
+                type="button"
+                onClick={() => setIsMarkSentOpen(true)}
+                className="flex items-center gap-1.5 px-3 py-2 bg-slate-900 hover:bg-slate-800 dark:bg-emerald-800 dark:hover:bg-emerald-700 text-white font-bold rounded-xl shadow-sm hover:shadow transition-all cursor-pointer"
+                title="Finalize this bill and lock its entries"
+              >
+                <Lock size={13} />
+                <span>MARK SENT & LOCK</span>
+              </button>
+            )}
             <button
               onClick={exportToCSV}
               className="flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-200 hover:border-slate-300 text-slate-700 font-bold rounded-xl shadow-sm hover:shadow transition-all cursor-pointer"
@@ -622,9 +1144,16 @@ export default function CustomerHistory({
                 </button>
                 <button
                   onClick={() => {
+                    const lockedSelected = filteredTx.filter(tx => selectedTxIds.includes(tx.id) && findActiveBillForTx(tx, sentBills));
+                    if (lockedSelected.length > 0 && !isOwner) {
+                      showToast?.(`Cannot delete billed entries (${lockedSelected.length} locked). Ask Owner to unlock the bill first.`, 'error');
+                      return;
+                    }
                     triggerConfirm(
                       "Bulk Delete Transactions",
-                      `Are you sure you want to revert/delete all ${selectedTxIds.length} selected transactions? Outstanding customer balance will be adjusted!`,
+                      lockedSelected.length > 0
+                        ? `${lockedSelected.length} selected entries belong to a sent bill. Delete anyway and adjust balance?`
+                        : `Are you sure you want to revert/delete all ${selectedTxIds.length} selected transactions? Outstanding customer balance will be adjusted!`,
                       () => {
                         onRevertTransaction(selectedTxIds);
                         setSelectedTxIds([]);
@@ -686,6 +1215,11 @@ export default function CustomerHistory({
                 </button>
                 <button
                   onClick={() => {
+                    const lockedSelected = filteredTx.filter(tx => selectedTxIds.includes(tx.id) && findActiveBillForTx(tx, sentBills));
+                    if (lockedSelected.length > 0 && !isOwner) {
+                      showToast?.('This entry is locked in a sent bill. Ask Owner to unlock it first.', 'error');
+                      return;
+                    }
                     triggerConfirm(
                       selectedTxIds.length === 1 ? "Delete Transaction" : "Delete Transactions",
                       `Are you sure you want to revert/delete ${selectedTxIds.length === 1 ? "this transaction" : "these transactions"}? Outstanding customer balance will be adjusted!`,
@@ -892,22 +1426,30 @@ export default function CustomerHistory({
                     {filteredTx.filter(t => t.type === 'cutting').reduce((acc, t) => acc + (t.weight || 0), 0).toFixed(2)} kg
                   </strong>
                 </div>
+                {billingDraft && billingDraft.oldBalance !== 0 && (
+                  <div className="flex justify-between text-xs text-slate-600 dark:text-slate-400">
+                    <span>Old Balance:</span>
+                    <strong className={billingDraft.oldBalance < 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100'}>
+                      {billingDraft.oldBalance < 0 ? '-₹' : '₹'}{Math.abs(billingDraft.oldBalance).toLocaleString('en-IN')}
+                    </strong>
+                  </div>
+                )}
                 <div className="flex justify-between text-xs text-slate-600 dark:text-slate-400">
-                  <span>Total Cutting Charges Billed:</span>
+                  <span>Current Bill Cutting Charges:</span>
                   <strong className="text-slate-900 dark:text-slate-100">
                     ₹{filteredTx.filter(t => t.type === 'cutting').reduce((acc, t) => acc + t.amount, 0).toLocaleString('en-IN')}
                   </strong>
                 </div>
                 <div className="flex justify-between text-xs text-emerald-700 dark:text-emerald-400">
-                  <span>Total Payments Received:</span>
+                  <span>Less Payments Received:</span>
                   <strong className="text-emerald-700 dark:text-emerald-400">
                     -₹{filteredTx.filter(t => t.type === 'payment').reduce((acc, t) => acc + Math.abs(t.amount), 0).toLocaleString('en-IN')}
                   </strong>
                 </div>
                 <div className="pt-2 border-t-2 border-emerald-900 dark:border-emerald-700 flex justify-between text-base font-black text-slate-900 dark:text-slate-100 border-b-2 pb-2">
-                  <span>GRAND TOTAL OUTSTANDING:</span>
+                  <span>TOTAL PAYABLE:</span>
                   <span className="text-indigo-700 dark:text-indigo-400">
-                    ₹{customer.balance.toLocaleString('en-IN')}
+                    {customer.balance < 0 ? '-₹' : '₹'}{Math.abs(customer.balance).toLocaleString('en-IN')}
                   </span>
                 </div>
               </div>
@@ -1079,17 +1621,31 @@ export default function CustomerHistory({
                               {isCutting ? <Scissors size={10} /> : <Receipt size={10} />}
                               {isCutting ? 'Cutting' : 'Payment'}
                             </span>
-                            {printedTxIds.includes(tx.id) ? (
-                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[8px] font-black uppercase tracking-wider bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-900">
-                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse"></span>
-                                Printed
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[8px] font-black uppercase tracking-wider bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700">
-                                <span className="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
-                                Draft
-                              </span>
-                            )}
+                            {(() => {
+                              const lockedBill = findActiveBillForTx(tx, sentBills);
+                              if (lockedBill) {
+                                return (
+                                  <span
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[8px] font-black uppercase tracking-wider bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800"
+                                    title={`Locked in bill ${lockedBill.billNo}`}
+                                  >
+                                    <Lock size={8} />
+                                    {lockedBill.billNo}
+                                  </span>
+                                );
+                              }
+                              return printedTxIds.includes(tx.id) ? (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[8px] font-black uppercase tracking-wider bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-900">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse"></span>
+                                  Printed
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[8px] font-black uppercase tracking-wider bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
+                                  Draft
+                                </span>
+                              );
+                            })()}
                           </div>
                         </td>
                         <td className="p-3.5 border-r border-slate-200/50 dark:border-slate-800">
@@ -1139,7 +1695,14 @@ export default function CustomerHistory({
                         <td className="p-3.5 text-center pr-6 font-mono text-xs">
                           <div className="flex items-center justify-center gap-1">
                             <button
-                              onClick={() => onEditTransaction?.(tx)}
+                              onClick={() => {
+                                const lockedBill = findActiveBillForTx(tx, sentBills);
+                                if (lockedBill && !isOwner) {
+                                  showToast?.(`Entry is locked in ${lockedBill.billNo}. Ask Owner to unlock the bill before editing.`, 'error');
+                                  return;
+                                }
+                                onEditTransaction?.(tx);
+                              }}
                               className="p-1.5 text-slate-400 hover:text-amber-500 hover:bg-amber-50 dark:hover:bg-slate-800 rounded-lg transition-all cursor-pointer"
                               title="Edit Transaction"
                             >
@@ -1167,9 +1730,16 @@ export default function CustomerHistory({
                             </button>
                             <button
                               onClick={() => {
+                                const lockedBill = findActiveBillForTx(tx, sentBills);
+                                if (lockedBill && !isOwner) {
+                                  showToast?.(`Entry is locked in ${lockedBill.billNo}. Ask Owner to unlock the bill before deleting.`, 'error');
+                                  return;
+                                }
                                 triggerConfirm(
                                   "Delete Transaction",
-                                  "Are you sure you want to revert/delete this ledger transaction? This will readjust the customer outstanding balance!",
+                                  lockedBill
+                                    ? `This entry is locked in ${lockedBill.billNo}. Delete anyway and adjust customer balance?`
+                                    : "Are you sure you want to revert/delete this ledger transaction? This will readjust the customer outstanding balance!",
                                   () => {
                                     onRevertTransaction(tx.id);
                                   },
@@ -1339,12 +1909,123 @@ export default function CustomerHistory({
 
       <WhatsAppShareModal
         isOpen={isWhatsAppModalOpen}
-        onClose={() => setIsWhatsAppModalOpen(false)}
+        onClose={() => {
+          setIsWhatsAppModalOpen(false);
+          setWhatsAppOverrideText(undefined);
+          setWhatsAppIsDuplicate(false);
+        }}
         customer={customer}
         type="statement"
         transactions={filteredTx}
         customHeader="KATHIR RIB CUTTING - STATEMENT OF ACCOUNT"
         customFooter="Thank you for doing business with Kathir Rib Cutting."
+        overrideText={whatsAppOverrideText}
+        billingInfo={
+          !whatsAppOverrideText && billingDraft
+            ? {
+                billNo: whatsAppIsDuplicate ? billingDraft.overlappingBills[0]?.billNo : nextBillNo,
+                periodLabel: formatBillPeriod(billingDraft.effectiveStartDate, billingDraft.effectiveEndDate),
+                oldBalance: billingDraft.oldBalance,
+                currentCharges: billingDraft.currentCharges,
+                paymentsReceived: billingDraft.paymentsReceived,
+                totalPayable: billingDraft.totalPayable,
+                isDuplicate: whatsAppIsDuplicate,
+              }
+            : undefined
+        }
+        onAfterSend={() => {
+          if (!whatsAppOverrideText && !whatsAppIsDuplicate && billingDraft && billingDraft.draftCuttingTxs.length > 0 && onCreateSentBill) {
+            setIsMarkSentOpen(true);
+          }
+        }}
+      />
+
+      {billingDraft && customer && (
+        <MarkBillSentModal
+          isOpen={isMarkSentOpen}
+          onClose={() => setIsMarkSentOpen(false)}
+          onConfirm={handleConfirmMarkSent}
+          customerName={customer.name}
+          billNo={nextBillNo}
+          startDate={billingDraft.effectiveStartDate}
+          endDate={billingDraft.effectiveEndDate}
+          cuttingCount={billingDraft.draftCuttingTxs.length}
+          paymentCount={billingDraft.draftPaymentTxs.length}
+          oldBalance={billingDraft.oldBalance}
+          currentCharges={billingDraft.currentCharges}
+          paymentsReceived={billingDraft.paymentsReceived}
+          totalPayable={billingDraft.totalPayable}
+          totalWeight={billingDraft.totalWeight}
+        />
+      )}
+
+      {billingDraft && (
+        <DuplicateBillWarningModal
+          isOpen={duplicateWarningAction !== null}
+          onClose={() => setDuplicateWarningAction(null)}
+          overlappingBills={billingDraft.overlappingBills}
+          billedCountInRange={billingDraft.billedCountInSelected}
+          unbilledCountAvailable={billingDraft.allUnbilledCuttingTxs.length}
+          isOwner={isOwner}
+          onBillUnbilledOnly={() => {
+            setDuplicateWarningAction(null);
+            handleLoadUnbilledOnly();
+            showToast?.('Switched to unbilled entries only with Old Balance carried forward.', 'info');
+          }}
+          onResendDuplicate={() => {
+            const pendingAction = duplicateWarningAction;
+            setDuplicateWarningAction(null);
+            if (!pendingAction) return;
+            requireOwnerAccess(
+              'Owner PIN — Duplicate Copy',
+              'Only the Owner can resend a previously sent bill as a DUPLICATE COPY.',
+              () => {
+                if (pendingAction === 'whatsapp') {
+                  setWhatsAppOverrideText(undefined);
+                  setWhatsAppIsDuplicate(true);
+                  setIsWhatsAppModalOpen(true);
+                } else if (pendingAction === 'image') {
+                  void executeLedgerImageAction({ isDuplicate: true });
+                } else {
+                  void executeLedgerPdfAction(pendingAction, { isDuplicate: true });
+                }
+              }
+            );
+          }}
+        />
+      )}
+
+      <ImageSharePreviewModal
+        isOpen={imagePreviewState !== null}
+        onClose={() => setImagePreviewState(null)}
+        image={imagePreviewState?.image ?? null}
+        shareTitle={imagePreviewState?.image.fileName}
+        shareText={imagePreviewState?.shareText || ''}
+        customerPhone={customer?.phone}
+        customerName={customer?.name}
+        isDuplicate={Boolean(imagePreviewState?.isDuplicate)}
+        onAfterShare={() => {
+          if (
+            imagePreviewState &&
+            !imagePreviewState.isDuplicate &&
+            !imagePreviewState.targetBill &&
+            billingDraft &&
+            billingDraft.draftCuttingTxs.length > 0 &&
+            onCreateSentBill
+          ) {
+            setIsMarkSentOpen(true);
+          }
+        }}
+        showToast={showToast}
+      />
+
+      <OwnerPinModal
+        isOpen={ownerPinModal.isOpen}
+        onClose={() => setOwnerPinModal(prev => ({ ...prev, isOpen: false }))}
+        onVerified={ownerPinModal.onVerified}
+        title={ownerPinModal.title}
+        description={ownerPinModal.description}
+        ownerPasscode={ownerPasscode}
       />
     </div>
   );

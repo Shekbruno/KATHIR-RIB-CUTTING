@@ -1,11 +1,14 @@
 import React, { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Printer, DownloadCloud, FileText, Settings, Eye, ArrowRight, MessageSquare, Share2, Loader2, MoreVertical, AlertCircle, RotateCcw } from 'lucide-react';
+import { X, Printer, DownloadCloud, FileText, Settings, Eye, ArrowRight, MessageSquare, Share2, Loader2, MoreVertical, AlertCircle, RotateCcw, Image as ImageIcon } from 'lucide-react';
 import { Customer, Transaction } from '../types';
 import WhatsAppShareModal from './WhatsAppShareModal';
+import ImageSharePreviewModal from './ImageSharePreviewModal';
 import { isBatchItemPaid, isEntryPaid, PAID_CHIP_CLASS, PAID_PRINT_CHIP_HTML, PAID_SURFACE_CLASS } from '../lib/paidStatus';
 import {
+  generateLedgerCardImage,
   generateLedgerCardPdf,
+  GeneratedImageResult,
   generateSingleSlipPdf,
   shareOrDownloadPdf,
   triggerBlobDownload,
@@ -44,8 +47,12 @@ export default function PrintPreviewModal({
 
   const [activeTab, setActiveTab] = useState<'preview' | 'options'>('preview');
   const [isWhatsAppOpen, setIsWhatsAppOpen] = useState(false);
-  const [pdfBusy, setPdfBusy] = useState<null | 'download' | 'share'>(null);
-  const [pdfError, setPdfError] = useState<{ action: 'download' | 'share'; message: string } | null>(null);
+  const [pdfBusy, setPdfBusy] = useState<null | 'download' | 'share' | 'image'>(null);
+  const [pdfError, setPdfError] = useState<{ action: 'download' | 'share' | 'image'; message: string } | null>(null);
+  const [imagePreviewState, setImagePreviewState] = useState<null | {
+    image: GeneratedImageResult;
+    shareText: string;
+  }>(null);
   const [showAdvancedMenu, setShowAdvancedMenu] = useState(false);
 
   // Pre-calculate totals for statements
@@ -241,9 +248,10 @@ export default function PrintPreviewModal({
       });
       showToast?.(`PDF downloaded: ${fileName}`, 'success');
     } catch (err: any) {
+      console.error('PrintPreview PDF download error:', err);
       const msg = err?.message || 'Could not generate PDF.';
       setPdfError({ action: 'download', message: msg });
-      showToast?.('Failed to generate PDF.', 'error', {
+      showToast?.(`Failed to generate PDF: ${msg}`, 'error', {
         label: 'Retry',
         onClick: () => {
           void handleDownloadPdf();
@@ -286,12 +294,52 @@ export default function PrintPreviewModal({
         );
       }
     } catch (err: any) {
+      console.error('PrintPreview PDF share error:', err);
       const msg = err?.message || 'Could not prepare PDF for sharing.';
       setPdfError({ action: 'share', message: msg });
-      showToast?.('Failed to share PDF.', 'error', {
+      showToast?.(`Failed to share PDF: ${msg}`, 'error', {
         label: 'Retry',
         onClick: () => {
           void handleSharePdf();
+        },
+      });
+    } finally {
+      setPdfBusy(null);
+    }
+  };
+
+  const handleShareImage = async () => {
+    if (pdfBusy || type !== 'statement') return;
+    setPdfError(null);
+    setPdfBusy('image');
+    try {
+      const image = await generateLedgerCardImage({
+        headerTitle,
+        headerSubtitle,
+        headerPhones,
+        customFooter,
+        showSpecs,
+        showOperator,
+        showDateTime,
+        showActiveBanner,
+        customer,
+        transactions,
+        style: printStyle,
+        documentKind: 'ledger',
+      });
+      const clientName = customer?.name || transactions[0]?.customerName || 'Client';
+      setImagePreviewState({
+        image,
+        shareText: `Ledger statement from Kathir Rib Cutting - ${clientName}`,
+      });
+    } catch (err: any) {
+      console.error('PrintPreview image share error:', err);
+      const msg = err?.message || 'Could not prepare bill image.';
+      setPdfError({ action: 'image', message: msg });
+      showToast?.(`Failed to prepare bill image: ${msg}`, 'error', {
+        label: 'Retry',
+        onClick: () => {
+          void handleShareImage();
         },
       });
     } finally {
@@ -847,26 +895,38 @@ export default function PrintPreviewModal({
                      </button>
                    </div>
                    
-                   {/* Quick PDF Download & Share right under Template Switcher */}
-                   <div className="flex gap-2">
+                   {/* Quick PDF Download, Share & Image right under Template Switcher */}
+                   <div className="flex flex-wrap gap-2">
                      <button
                        type="button"
                        disabled={pdfBusy !== null}
                        onClick={() => void handleDownloadPdf()}
-                       className="flex-1 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-[10px] font-black uppercase tracking-widest rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                       className="flex-1 py-2.5 px-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-[10px] font-black uppercase tracking-widest rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
                      >
                        {pdfBusy === 'download' ? <Loader2 size={12} className="animate-spin" /> : <DownloadCloud size={12} />}
-                       <span>{pdfBusy === 'download' ? 'Preparing PDF...' : 'Download PDF'}</span>
+                       <span>{pdfBusy === 'download' ? 'Preparing...' : 'Download PDF'}</span>
                      </button>
                      <button
                        type="button"
                        disabled={pdfBusy !== null}
                        onClick={() => void handleSharePdf()}
-                       className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-[10px] font-black uppercase tracking-widest rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                       className="flex-1 py-2.5 px-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-[10px] font-black uppercase tracking-widest rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
                      >
                        {pdfBusy === 'share' ? <Loader2 size={12} className="animate-spin" /> : <Share2 size={12} />}
-                       <span>{pdfBusy === 'share' ? 'Preparing PDF...' : 'Share PDF'}</span>
+                       <span>{pdfBusy === 'share' ? 'Preparing...' : 'Share PDF'}</span>
                      </button>
+                     {type === 'statement' && (
+                       <button
+                         type="button"
+                         disabled={pdfBusy !== null}
+                         onClick={() => void handleShareImage()}
+                         className="w-full py-2 px-3 bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-[10px] font-black uppercase tracking-widest rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                         title="Easy-to-open bill image for WhatsApp"
+                       >
+                         {pdfBusy === 'image' ? <Loader2 size={12} className="animate-spin" /> : <ImageIcon size={12} />}
+                         <span>{pdfBusy === 'image' ? 'Preparing Image...' : 'Share Image (WhatsApp Photo)'}</span>
+                       </button>
+                     )}
                    </div>
                  </div>
 
@@ -1011,7 +1071,13 @@ export default function PrintPreviewModal({
                     </div>
                     <button
                       type="button"
-                      onClick={() => void (pdfError.action === 'share' ? handleSharePdf() : handleDownloadPdf())}
+                      onClick={() =>
+                        void (pdfError.action === 'share'
+                          ? handleSharePdf()
+                          : pdfError.action === 'image'
+                            ? handleShareImage()
+                            : handleDownloadPdf())
+                      }
                       className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold text-[11px] flex items-center gap-1 shrink-0 cursor-pointer"
                     >
                       <RotateCcw size={11} /> Retry
@@ -1019,26 +1085,39 @@ export default function PrintPreviewModal({
                   </div>
                 )}
 
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className={`grid gap-2.5 ${type === 'statement' ? 'grid-cols-3' : 'grid-cols-2'}`}>
                   <button
                     type="button"
                     disabled={pdfBusy !== null}
                     onClick={() => void handleDownloadPdf()}
-                    className="py-3.5 px-3 text-white text-xs font-black uppercase tracking-wider rounded-2xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 active:scale-[0.99] transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-lg shadow-indigo-600/20 border-b-4 border-indigo-800"
+                    className="py-3.5 px-2 text-white text-[11px] font-black uppercase tracking-wider rounded-2xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 active:scale-[0.99] transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-lg shadow-indigo-600/20 border-b-4 border-indigo-800"
                   >
-                    {pdfBusy === 'download' ? <Loader2 size={15} className="animate-spin" /> : <DownloadCloud size={15} />}
-                    <span>{pdfBusy === 'download' ? 'Preparing PDF...' : 'Download PDF'}</span>
+                    {pdfBusy === 'download' ? <Loader2 size={14} className="animate-spin shrink-0" /> : <DownloadCloud size={14} className="shrink-0" />}
+                    <span className="truncate">{pdfBusy === 'download' ? 'Preparing...' : 'Download PDF'}</span>
                   </button>
 
                   <button
                     type="button"
                     disabled={pdfBusy !== null}
                     onClick={() => void handleSharePdf()}
-                    className="py-3.5 px-3 text-white text-xs font-black uppercase tracking-wider rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 active:scale-[0.99] transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-lg shadow-emerald-600/20 border-b-4 border-emerald-800"
+                    className="py-3.5 px-2 text-white text-[11px] font-black uppercase tracking-wider rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 active:scale-[0.99] transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-lg shadow-emerald-600/20 border-b-4 border-emerald-800"
                   >
-                    {pdfBusy === 'share' ? <Loader2 size={15} className="animate-spin" /> : <Share2 size={15} />}
-                    <span>{pdfBusy === 'share' ? 'Preparing PDF...' : 'Share PDF'}</span>
+                    {pdfBusy === 'share' ? <Loader2 size={14} className="animate-spin shrink-0" /> : <Share2 size={14} className="shrink-0" />}
+                    <span className="truncate">{pdfBusy === 'share' ? 'Preparing...' : 'Share PDF'}</span>
                   </button>
+
+                  {type === 'statement' && (
+                    <button
+                      type="button"
+                      disabled={pdfBusy !== null}
+                      onClick={() => void handleShareImage()}
+                      className="py-3.5 px-2 text-white text-[11px] font-black uppercase tracking-wider rounded-2xl bg-teal-600 hover:bg-teal-500 disabled:opacity-60 active:scale-[0.99] transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-lg shadow-teal-600/20 border-b-4 border-teal-800"
+                      title="Easy-to-open bill image for WhatsApp"
+                    >
+                      {pdfBusy === 'image' ? <Loader2 size={14} className="animate-spin shrink-0" /> : <ImageIcon size={14} className="shrink-0" />}
+                      <span className="truncate">{pdfBusy === 'image' ? 'Preparing...' : 'Share Image'}</span>
+                    </button>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2 relative">
@@ -1403,6 +1482,22 @@ export default function PrintPreviewModal({
         singleTransaction={transactions.length === 1 ? transactions[0] : null}
         customHeader={headerTitle}
         customFooter={customFooter}
+      />
+
+      <ImageSharePreviewModal
+        isOpen={imagePreviewState !== null}
+        onClose={() => setImagePreviewState(null)}
+        image={imagePreviewState?.image ?? null}
+        shareTitle={imagePreviewState?.image.fileName}
+        shareText={imagePreviewState?.shareText || ''}
+        customerPhone={customer?.phone}
+        customerName={customer?.name || transactions[0]?.customerName}
+        onAfterShare={() => {
+          transactions.forEach(tx => {
+            if (onMarkAsPrinted) onMarkAsPrinted(tx.id);
+          });
+        }}
+        showToast={showToast}
       />
     </>
   );

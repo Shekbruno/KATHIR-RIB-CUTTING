@@ -4,6 +4,7 @@ import QuickConfirmModal from './QuickConfirmModal';
 import { FabricRates, ActiveSession, SessionGuardConfig, UserAccount } from '../types';
 import { PaletteName, ThemeStyles, PALETTES } from '../lib/theme';
 import { AssistantFabSettings, DEFAULT_ASSISTANT_FAB_SETTINGS } from './FloatingAssistantButton';
+import PWAInstallButton from './PWAInstallButton';
 
 interface SystemHubTabProps {
   rates: FabricRates;
@@ -988,22 +989,22 @@ export default function SystemHubTab({
 
                 {/* PWA INSTALLATION STATUS & ACTION BUTTON */}
                 {isAppInstalled ? (
-                  <div className="flex items-center gap-2 p-2 rounded-xl bg-emerald-500/5 border border-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                    <span>Rib Cutting Ledger is installed on this device & ready for offline use!</span>
+                  <div className="flex items-center gap-2 p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-400 text-[10px] font-bold">
+                    <img
+                      src="/pwa-192x192.png"
+                      alt="Kathir Rib Cutting logo"
+                      className="w-7 h-7 rounded-lg object-cover shrink-0 border border-emerald-500/30"
+                    />
+                    <span>Kathir Rib Cutting is installed on this device &amp; ready for offline use!</span>
                   </div>
-                ) : deferredPrompt ? (
-                  <button
-                    type="button"
-                    onClick={onInstallApp}
-                    className="w-full py-2.5 px-4 rounded-xl font-bold text-xs uppercase tracking-wider shadow-sm flex items-center justify-center gap-2 transition-all bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer active:scale-[0.98]"
-                  >
-                    <DownloadCloud size={14} className="animate-bounce" />
-                    <span>Install App to Desktop/Phone</span>
-                  </button>
                 ) : (
-                  <div className="p-2 rounded-xl bg-slate-500/5 border border-slate-500/10 text-slate-500 text-[9px] leading-tight">
-                    ℹ️ To install the ledger app on your home screen or desktop, use your browser's address bar install icon (Chrome/Edge) or "Add to Home Screen" menu (iOS Safari).
+                  <div className="space-y-2">
+                    <PWAInstallButton fullWidth />
+                    {!deferredPrompt && (
+                      <div className="p-2.5 rounded-xl bg-slate-500/5 border border-slate-500/10 text-slate-500 dark:text-slate-400 text-[10px] leading-snug">
+                        On Chrome Android/Desktop, tap the browser menu (<strong>&#8942;</strong>) or address bar install icon and choose <strong>Install app</strong> / <strong>Add to Home screen</strong>. On iPhone/iPad Safari, tap <strong>Share</strong> &rarr; <strong>Add to Home Screen</strong>.
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
